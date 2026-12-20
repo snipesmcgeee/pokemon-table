@@ -394,6 +394,10 @@ let DB = null;
 let unwatch = null;   // stops the previous screen's live updates when we move on
 const CAMP = cid => 'campaigns/' + cid;
 const MISSION = (cid, m) => `campaigns/${cid}/missions/${m}`;
+const battlePath = ctx => ctx.path || MISSION(ctx.cid, ctx.misNum);   // where a battle is saved: an exhibition's own record, else the campaign mission
+// An exhibition keeps its battle, map and teams as packed text (one field each): a huge battle has far more pieces than
+// Firebase allows in one record when stored the normal way. Campaigns are stored as before.
+const battlePatch = (ctx, nb) => ctx.path ? { battleJson: JSON.stringify(nb) } : { battle: nb };
 const once = path => new Promise(res => { let u = null, done = false; u = DB.watchDoc(path, d => { if (done) return; done = true; res(d); setTimeout(() => u?.()); }); if (done) u?.(); });
 const millis = t => t?.toMillis ? t.toMillis() : (typeof t === 'number' ? t : 0);
 const saveErr = e => toast('Could not save: ' + (e.code || e.message));
@@ -439,7 +443,7 @@ const typeBadge = id => `<span class="tbadge" style="background-image:url('${typ
 function screenHome() {
   app.innerHTML = `
     <div class="row" style="margin-bottom:18px"><div><h1>Campaigns</h1><div class="muted">Pick a campaign, or start a new one.</div></div>
-      <div class="spacer"></div><button class="btn primary" onclick="go('#/new')">＋ New Game</button></div>
+      <div class="spacer"></div><button class="btn" onclick="go('#/x')">⚔ Exhibition</button><button class="btn primary" onclick="go('#/new')">＋ New Game</button></div>
     ${dataOK() ? '' : `<div class="banner bad" style="margin-bottom:16px"><b>Game data not found.</b> Upload the 8 files from converter.html into the repo's <b>data</b> folder.</div>`}
     <div id="camps" class="grid"><div class="muted">Loading…</div></div>
     <div class="row" style="margin-top:18px"><label class="row muted" style="cursor:pointer"><input type="checkbox" id="showArch"> Show archived</label></div>`;
@@ -1697,7 +1701,10 @@ function startTurn(b) {   // hand the turn to the next Pokémon, if nothing is w
     ab(u).loaf = true;
   }
 }
-const blog = (b, msg) => { b.log = [...(b.log || []), msg].slice(-200); markSeen(b, msg); };
+const blog = (b, msg) => { b.log = [...(b.log || []), msg].slice(-200); b.logN = (b.logN ?? (b.log.length - 1)) + 1; markSeen(b, msg); };
+// How many log lines the battle has ever had. The log only keeps the last 200, so its length stops changing — the AI uses this
+// count instead to tell one step from the next (fix Dec 20 2026: long battles could stall once the log was full).
+const logCount = b => b.logN ?? (b.log || []).length;
 // ---- Teams ----
 // A campaign battle has two sides: 'p' (the players) and 'w' (wild). An exhibition battle has b.teams, a list of
 // { id, name, color }, and can hold any number of teams; each Pokémon's .side is its team's id. These helpers work for both,
@@ -1938,7 +1945,12 @@ const reachUnits = r => r.kind === 'line' ? [...new Map(r.dirs.flatMap(d => d.hi
 // Effectiveness as it would land: type chart (with Scrappy / strong winds) and abilities that stop the move (×0).
 function effAgainst(b, att, def, base) {
   const mv0 = moveFor(b, att, base), mv = { ...mv0, type: (b && typeFor(b, att, base)) || mv0.type };
-  if (b && !['Photon Geyser'].includes(base.name) && abilityBlocks(clone(b), clone(att), clone(def), mv)) return 0;
+  if (b && !['Photon Geyser'].includes(base.name)) {
+    // Only absorbing / boosting abilities change anything while checking, so only those need throwaway copies (copying the whole battle
+    // every check made the AI very slow with many Pokémon — Dec 20 2026)
+    const mut = ABSORB_ABILITIES.has(defAb(b, att, def));
+    if (abilityBlocks(mut ? clone(b) : b, mut ? clone(att) : att, mut ? clone(def) : def, mv)) return 0;
+  }
   if (base.category === 'Status') return base.name === 'Thunder Wave' && effOf('Electric', def.types) === 0 ? 0 : null;
   return effMults(b, att, def, mv, base).reduce((a, x) => a * x, 1);
 }
@@ -2006,11 +2018,21 @@ function tickField(b, actor) {
 }
 
 // ---- Abilities ----
+// Who has Neutralizing Gas. While the AI is thinking (it only looks, never changes anything) the answer is remembered for that
+// battle, because abil() is asked thousands of times per plan on a big exhibition map (Dec 20 2026).
+let NG_MEMO = null;
+const ngHolders = b => {
+  if (NG_MEMO && NG_MEMO.b === b) return NG_MEMO.ids;
+  const ids = []; for (const k in b.units) { const x = b.units[k]; if ((x.ab?.now || x.ability) === 'Neutralizing Gas') ids.push(x); }
+  if (NG_MEMO) NG_MEMO = { b, ids };
+  return ids;
+};
+const aiThinking = f => (...args) => { const was = NG_MEMO; NG_MEMO = NG_MEMO || { b: null }; try { return f(...args); } finally { NG_MEMO = was; } };
 // abil(b, u): the ability that's working right now (Neutralizing Gas switches the others off).
 const abil = (b, u) => {
   if (!u) return null;
   const a = u.ab?.now || u.ability;
-  if (b && a !== 'Neutralizing Gas' && Object.values(b.units).some(x => x.id !== u.id && onField(b, x) && (x.ab?.now || x.ability) === 'Neutralizing Gas')) return null;
+  if (b && a !== 'Neutralizing Gas') for (const x of ngHolders(b)) if (x.id !== u.id && onField(b, x)) return null;
   return a;
 };
 const MOLD = ['Mold Breaker', 'Teravolt', 'Turboblaze'];
@@ -2122,6 +2144,7 @@ const hasSecondary = mv => { const fx = mv.fx || {}, cc = confuseChance(mv);
   return (fx.chance != null && fx.chance < 100 && mv.category !== 'Status') || (fx.userChance != null && fx.userChance < 100) || (mv.category !== 'Status' && (flinchChance(mv) > 0 || (cc > 0 && cc < 100))) || ['Tri Attack', 'Dire Claw'].includes(mv.name); };
 
 // Abilities that stop a move outright (and what they do instead). Returns a message, or null.
+const ABSORB_ABILITIES = new Set(['Flash Fire', 'Volt Absorb', 'Water Absorb', 'Dry Skin', 'Earth Eater', 'Lightning Rod', 'Storm Drain', 'Motor Drive', 'Sap Sipper', 'Well-Baked Body', 'Wind Rider']);
 function abilityBlocks(b, att, def, mv) {
   if (att.id === def.id) return null;
   const da = defAb(b, att, def), t = mv.type;
@@ -4644,7 +4667,7 @@ function battleView(el, ctx) {
   const { c, mis, cid, misNum, viewer } = ctx;
   const b = mis.battle, isDM = viewer === 'dm';
   const mode = b.teams && b.turn && aiPlays(b, b.units[b.turn.id]) ? 'auto' : (c.settings?.dice || 'physical');   // exhibition: the computer's Pokémon roll instantly
-  const save = nb => DB.update(MISSION(cid, misNum), { battle: nb }).catch(saveErr);
+  const save = nb => DB.update(battlePath(ctx), battlePatch(ctx, nb)).catch(saveErr);
   const settle = nb => { if (!nb.turn && !blocked(nb)) startTurn(nb); return nb; };
   const controls = u => u && (isDM || (u.side === 'p' && u.owner === viewer));
   const units = Object.values(b.units);
@@ -4664,12 +4687,12 @@ function battleView(el, ctx) {
       lit = b.started ? legalPlayerHexes(b, mis) : new Set(starts.length ? starts : open);
       hint = b.started ? `Place ${u.name}: a start hex, or 3+ hexes from every enemy and no farther up than the closest enemy.` : `Place ${u.name} on a start hex.`;
     } else {
-      const open = new Set(openHexes(b, mis)), zones = (mis.wilds || []).filter(k => open.has(k));
+      const open = new Set(openHexes(b, mis)), zones = (b.teams ? (b.started ? [] : mis.teamStarts?.[u.side] || []) : (mis.wilds || [])).filter(k => open.has(k));
       lit = new Set(zones.length ? zones : open);
-      hint = `Place ${u.name}${zones.length ? ' (wild zones are lit; any open hex works)' : ''}.`;
+      hint = `Place ${u.name}${zones.length ? ` (${b.teams ? 'its team zone is' : 'wild zones are'} lit; any open hex works)` : ''}.`;
     }
     tap = key => {
-      const ok = u.side === 'w' ? openHexes(b, mis).includes(key) : lit.has(key);
+      const ok = u.side === 'w' || b.teams ? openHexes(b, mis).includes(key) : lit.has(key);
       if (!ok) return toast('Not an allowed hex');
       const nb = clone(b); placeUnit(nb, nb.units[u.id], key);
       BUI.place = null; save(settle(nb));
@@ -4739,15 +4762,15 @@ function battleView(el, ctx) {
   let aiPanel = '', aiDo = null, aiManual = false;
   if (isDM && aiMode === 'on' && b.started && !b.over) {   // the Wild AI answers its own Pokémon's ability choices (Gluttony: heal)
     const i = (b.choices || []).findIndex(ch => aiPlays(b, b.units[ch.id], aiMode) && ch.kind !== 'catch' && ch.kind !== 'ko');   // the DM always picks catches and KOs
-    if (i >= 0 && AI_RUN !== 'choice' + (b.log || []).length) { AI_RUN = 'choice' + (b.log || []).length; const ch = b.choices[i], k = choiceOptions(b, ch)[0]?.key || '';
+    if (i >= 0 && AI_RUN !== 'choice' + logCount(b)) { AI_RUN = 'choice' + logCount(b); const ch = b.choices[i], k = choiceOptions(b, ch)[0]?.key || '';
       setTimeout(() => { const nb = clone(b); resolveChoice(nb, i, k); save(settle(nb)); }, 400); }
   }
-  if (isDM && b.teams && !b.over && AI_RUN !== 'house' + (b.log || []).length + '|' + (b.needs || []).length + '|' + needsPlacement(b).length + '|' + pendingPicks(b).length) {   // exhibition: computer teams send out, place and pick for themselves
+  if (isDM && b.teams && !b.over && AI_RUN !== 'house' + logCount(b) + '|' + (b.needs || []).length + '|' + needsPlacement(b).length + '|' + pendingPicks(b).length) {   // exhibition: computer teams send out, place and pick for themselves
     const nb = clone(b);
-    if (aiHousekeeping(nb, mis)) { AI_RUN = 'house' + (b.log || []).length + '|' + (b.needs || []).length + '|' + needsPlacement(b).length + '|' + pendingPicks(b).length; setTimeout(() => save(settle(nb)), 400); }
+    if (aiHousekeeping(nb, mis)) { AI_RUN = 'house' + logCount(b) + '|' + (b.needs || []).length + '|' + needsPlacement(b).length + '|' + pendingPicks(b).length; setTimeout(() => save(settle(nb)), 400); }
   }
   if (isDM && aiMode !== 'off' && turnU && aiPlays(b, turnU, aiMode) && myTurn && b.started && !blocked(b) && !BUI.switching && !BUI.move) {
-    const style = b.aiStyle || 'simple', t = b.turn, key = `${t.id}|${(b.log || []).length}|${t.step}|${t.roll || 0}`;
+    const style = b.aiStyle || 'simple', t = b.turn, key = `${t.id}|${logCount(b)}|${t.step}|${t.roll || 0}`;
     const tag = `${turnU.name} (AI ${AI_STYLE[style]})`;
     if (AI_CACHE.key !== key) {
       let plan = {};
@@ -4783,7 +4806,9 @@ function battleView(el, ctx) {
       }
     }
     if (aiPanel && aiMode === 'suggest' && aiDo) aiPanel = aiPanel.replace(/<\/div>$/, ` <div class="row" style="margin-top:6px"><button class="btn small primary" data-act="aiaccept">Accept</button><span class="muted" style="font-size:.85rem">or play it yourself below</span></div></div>`);
-    if (aiMode === 'on' && aiDo && !aiManual && AI_RUN !== key) { AI_RUN = key; const go2 = aiDo; setTimeout(() => { if (AI_RUN === key) go2(); }, 700); }
+    if (aiMode === 'on' && aiDo && !aiManual && AI_RUN !== key) { AI_RUN = key; const go2 = aiDo; setTimeout(() => { if (AI_RUN === key) go2(); }, 700);
+      // Safety net (Dec 20 2026): if nothing has moved on 8 seconds later (the step never landed), let the AI look again
+      setTimeout(() => { if (AI_RUN === key) { console.info('AI step retried:', key); AI_RUN = null; ctx.redraw(); } }, 8000); }
   }
 
   // Turn panel for whoever controls the acting Pokémon
@@ -4917,8 +4942,8 @@ function battleView(el, ctx) {
       <div class="card stack" style="--gap:6px"><h2 style="margin:0">Wild</h2>${shownWild.map(unitRow).join('') || '<div class="muted">None revealed yet.</div>'}</div>
     </div>`}
     ${isDM ? `<div class="row o-dm">${!b.started ? `<button class="btn primary" data-act="startturns">▶ Start turns</button>` : ''}<div class="spacer"></div>
-      <button class="btn small ghost" data-act="restart">↺ Restart mission</button>
-      ${b.over ? `<button class="btn primary" data-act="finish">Finish mission ▶</button>` : `<button class="btn small ghost" data-act="endbattle">End battle</button>`}</div>` : ''}
+      ${b.teams ? `<button class="btn small ghost" data-act="exsetup">↺ Back to setup</button>${b.over ? `<button class="btn primary" data-act="exrematch">Rematch ▶</button>` : `<button class="btn small ghost" data-act="endbattle">End battle</button>`}` : `<button class="btn small ghost" data-act="restart">↺ Restart mission</button>
+      ${b.over ? `<button class="btn primary" data-act="finish">Finish mission ▶</button>` : `<button class="btn small ghost" data-act="endbattle">End battle</button>`}`}</div>` : ''}
    </div>
   </div>`;
 
@@ -4926,7 +4951,8 @@ function battleView(el, ctx) {
     cells: mis.cells, blocked: mis.blocked, starts: mis.starts, wilds: mis.wilds, reach: lit, aim,
     selected: turnU?.pos && turnU.pos !== 'table' ? turnU.pos : null,
     units: units.filter(u => onField(b, u)).map(u => ({ key: u.pos, img: spriteUrl(getPokemon(u.name), u.shiny), ring: ringOf(u), hp: u.hp / u.maxHp, mine: u.side === 'p' && u.owner === viewer, status: u.status, gender: u.gender, tags: boardTags(u), hidden: !!(u.v?.charging && SEMI_INVULN[u.v.charging.move]) })),
-    tiles: (b.hazards || []).map(h => ({ key: h.hex, text: HAZARD_ICON[h.kind] + (h.layers > 1 ? h.layers : ''), color: b.teams ? (teamOf(b, h.side)?.color || 'var(--accent)') : h.side === 'w' ? 'var(--ink)' : 'var(--accent)' }))
+    tiles: [...(b.hazards || []).map(h => ({ key: h.hex, text: HAZARD_ICON[h.kind] + (h.layers > 1 ? h.layers : ''), color: b.teams ? (teamOf(b, h.side)?.color || 'var(--accent)') : h.side === 'w' ? 'var(--ink)' : 'var(--accent)' })),
+      ...(b.teams && !b.started ? Object.entries(mis.teamStarts || {}).flatMap(([sd, ks]) => ks.filter(k => !units.some(x => x.pos === k)).map(k => ({ key: k, text: '◆', color: teamOf(b, sd)?.color || 'var(--accent)' }))) : [])]
   }, tap || (isDM ? key => { const u = units.find(x => onField(b, x) && x.pos === key); if (u) { BUI.dmMove = u.id; ctx.redraw(); } } : null));
 
   // Animate the meter bars from where they were to where they are now (a CSS transition; costs nothing between turns)
@@ -4983,6 +5009,8 @@ function battleView(el, ctx) {
       return save(settle(nb));
     }
     if (a === 'endbattle') { if (!confirm('End the battle now? KOs and catches so far still count.')) return; const nb = clone(b); nb.over = 'dm'; nb.turn = null; blog(nb, 'The DM ended the battle.'); return save(nb); }
+    if (a === 'exsetup') return ctx.exBack?.();
+    if (a === 'exrematch') return ctx.exRematch?.();
     if (a === 'finish') return finishMission(ctx);
     if (a === 'restart') return restartMission(ctx);
     if (a === 'skip') { const nb = clone(b); blog(nb, `${turnU.name} didn't use a move.`); BUI = {}; return save(finishTurnSafe(nb)); }
@@ -5193,7 +5221,8 @@ function aiFocus(b, mis, u, style) {
   }
   return foesOn.sort((p, q) => d(p) - d(q) || order(p.id) - order(q.id))[0];
 }
-function aiMovePlan(b, mis, u, style, roll) {
+const aiMovePlan = aiThinking(aiMovePlan0);
+function aiMovePlan0(b, mis, u, style, roll) {
   const focus = aiFocus(b, mis, u, style);
   if (!focus) return { stay: true, note: 'no enemies on the field' };
   if (b.noMap || !u.pos || u.pos === 'table') return { stay: !roll, focus, note: `focus ${focus.name} (move it on the table)` };
@@ -5217,7 +5246,8 @@ function aiMovePlan(b, mis, u, style, roll) {
   }
   return { stay: pick === u.pos, dest: pick, focus, note: `${why} (moves ${moved(pick)})` };
 }
-function aiActPlan(b, mis, u, style, rnd = Math.random) {
+const aiActPlan = aiThinking(aiActPlan0);
+function aiActPlan0(b, mis, u, style, rnd = Math.random) {
   const focus = aiFocus(b, mis, u, style), usable = movesOf(u, b), order = actOrder(b);
   const opts = [];   // { mv, foes(reachable), R }
   for (const mv of usable) {
@@ -5280,7 +5310,7 @@ async function useMove(ctx, actorId, moveName, targetIds, opts = {}) {   // opts
   } catch (e) { if (e.message === 'cancelled') return toast('Move cancelled — nothing was saved'); throw e; }
   b.last = { who: u.name, move: base.name, lines: env.lines };
   BUI = {};
-  await DB.update(MISSION(cid, misNum), { battle: env.keepTurn && !env.bonus ? b : finishTurnSafe(b) }).catch(saveErr);
+  await DB.update(battlePath(ctx), battlePatch(ctx, env.keepTurn && !env.bonus ? b : finishTurnSafe(b))).catch(saveErr);
 }
 
 // DM: edit any Pokémon by hand (HP, status, stat stages, faint, move on the map)
@@ -5311,7 +5341,7 @@ function editUnitModal(ctx, id) {
     card.querySelector('[data-mv]')?.addEventListener('click', () => { BUI.dmMove = id; close(); ctx.redraw(); });
     card.querySelector('[data-faint]')?.addEventListener('click', () => {
       const nb = clone(ctx.mis.battle); faint(nb, nb.units[id], null); close();
-      DB.update(MISSION(cid, misNum), { battle: nb.turn?.id === id ? finishTurnSafe(nb) : nb }).catch(saveErr);
+      DB.update(battlePath(ctx), battlePatch(ctx, nb.turn?.id === id ? finishTurnSafe(nb) : nb)).catch(saveErr);
     });
     card.querySelector('[data-ok]').onclick = () => {
       const nb = clone(ctx.mis.battle), u = nb.units[id];
@@ -5323,7 +5353,7 @@ function editUnitModal(ctx, id) {
       if (picksType && (st.typePick || null) !== (u.typePick || null)) { u.typePick = st.typePick || null; u.types = u.typePick ? [u.typePick] : baseTypes(u); }
       blog(nb, `DM adjusted ${u.name}.`);
       if (u.hp === 0 && !u.fainted) faint(nb, u, null);
-      close(); DB.update(MISSION(cid, misNum), { battle: nb }).catch(saveErr);
+      close(); DB.update(battlePath(ctx), battlePatch(ctx, nb)).catch(saveErr);
     };
   });
 }
@@ -5679,6 +5709,8 @@ function route() {
   let m;
   if (h === '#/' || h === '#') return screenHome();
   if (h === '#/new') return screenNew();
+  if (h === '#/x') return screenExhibitions();
+  if ((m = h.match(/^#\/x\/([^/]+)$/))) return screenExhibition(m[1]);
   if ((m = h.match(/^#\/c\/([^/]+)$/))) return screenWho(m[1], false);
   if ((m = h.match(/^#\/c\/([^/]+)\/who$/))) { localStorage.removeItem(myIdKey(m[1])); return screenWho(m[1], true); }
   if ((m = h.match(/^#\/c\/([^/]+)\/dm$/))) return screenDM(m[1]);
@@ -5686,6 +5718,254 @@ function route() {
   if ((m = h.match(/^#\/c\/([^/]+)\/p\/([^/]+)$/))) return screenPlayer(m[1], m[2]);
   if ((m = h.match(/^#\/c\/([^/]+)\/p\/([^/]+)\/setup\/([^/]+)$/))) return screenSetup(m[1], m[2], m[3]);
   screenHome();
+}
+
+// ═══ EXHIBITION MODE (Jack, Dec 20 2026) ═══════════════════════════════
+// A separate mode: any number of teams and Pokémon on a generated map, each team (or Pokémon) played by you or the computer.
+// Saved in its own Firebase area, exhibitions/{id}; it never reads or changes a campaign (copies are copies).
+const EX = id => 'exhibitions/' + id;
+const EX_PACKED = ['teams', 'map', 'battle'];
+const exPack = patch => Object.fromEntries(Object.entries(patch).map(([k, v]) => EX_PACKED.includes(k) ? [k + 'Json', v === DB.DEL ? v : JSON.stringify(v)] : [k, v]));
+const exUnpack = d => { if (!d) return d; const o = { ...d }; for (const k of EX_PACKED) if (typeof d[k + 'Json'] === 'string') { try { o[k] = JSON.parse(d[k + 'Json']); } catch { o[k] = null; } } return o; };
+const EX_COLORS = [['Red', '#e53935'], ['Blue', '#1e88e5'], ['Green', '#43a047'], ['Yellow', '#fdd835'], ['Purple', '#8e24aa'], ['Orange', '#fb8c00'], ['Teal', '#00897b'], ['Pink', '#d81b60'], ['Brown', '#6d4c41'], ['Navy', '#3949ab'], ['Lime', '#7cb342'], ['Gray', '#757575']];
+const EX_MAX = { w: 60, h: 40 };   // biggest generated map (tested Dec 20 2026)
+const EX_WALLS = { none: 'None', some: 'Some', lots: 'Lots' };
+const EX_STARTS = { zones: 'Team zones', ffa: 'Free for all' };
+const exNewTeam = (teams) => { const used = new Set(teams.map(t => t.name)), [name, color] = EX_COLORS.find(([n]) => !used.has(n)) || ['Team ' + (teams.length + 1), PALETTE[teams.length % PALETTE.length]];
+  return { id: 't' + Date.now().toString(36) + randInt(1e6).toString(36), name, color, ai: true, roster: [] }; };
+// Map generator: a W × H rectangle of hexes; walls grow as small clumps; any open pocket cut off from the main area is walled in,
+// so every open hex can be reached.
+function exGenMap(w, h, walls) {
+  w = Math.max(6, Math.min(EX_MAX.w, w | 0)); h = Math.max(6, Math.min(EX_MAX.h, h | 0));
+  const cells = hexShape('rectangle', { w, h }).map(hk), all = new Set(cells), blocked = new Set();
+  const target = Math.round(cells.length * ({ none: 0, some: .08, lots: .18 }[walls] ?? 0));
+  let guard = 0;
+  while (blocked.size < target && guard++ < 10000) {   // a clump of 2–6 hexes from a random seed
+    let k = cells[randInt(cells.length)]; const size = 2 + randInt(5);
+    for (let i = 0; i < size && blocked.size < target; i++) {
+      blocked.add(k); const [q, r] = k.split(',').map(Number), [dq, dr] = NEIGHBORS[randInt(6)], n = (q + dq) + ',' + (r + dr);
+      if (all.has(n)) k = n;
+    }
+  }
+  // keep only the biggest connected open area
+  const open = cells.filter(k => !blocked.has(k)), seen = new Set(); let best = [];
+  for (const s0 of open) {
+    if (seen.has(s0)) continue; const comp = [s0]; seen.add(s0);
+    for (let i = 0; i < comp.length; i++) { const [q, r] = comp[i].split(',').map(Number);
+      for (const [dq, dr] of NEIGHBORS) { const n = (q + dq) + ',' + (r + dr); if (all.has(n) && !blocked.has(n) && !seen.has(n)) { seen.add(n); comp.push(n); } } }
+    if (comp.length > best.length) best = comp;
+  }
+  const keep = new Set(best);
+  for (const k of open) if (!keep.has(k)) blocked.add(k);
+  return { w, h, cells, blocked: [...blocked] };
+}
+// Team zones: evenly spaced around the edge of the map (the first team on the left, going round); each zone is the open hexes
+// nearest its edge point, enough for the team's starters plus a little room.
+function exZones(map, teams, outOf) {
+  const bl = new Set(map.blocked || []), open = (map.cells || []).filter(k => !bl.has(k)), out = {};
+  if (!open.length || !teams.length) return out;
+  const xy = k => { const [q, r] = k.split(',').map(Number); return [Math.sqrt(3) * (q + r / 2), 1.5 * r]; };
+  const pts = open.map(k => [k, ...xy(k)]), cx = pts.reduce((a, p) => a + p[1], 0) / pts.length, cy = pts.reduce((a, p) => a + p[2], 0) / pts.length;
+  const taken = new Set();
+  teams.forEach((t, i) => {
+    const ang = Math.PI + 2 * Math.PI * i / teams.length, dx = Math.cos(ang), dy = Math.sin(ang);
+    const anchor = pts.reduce((a, p) => { const ox = p[1] - cx, oy = p[2] - cy, s2 = ox * dx + oy * dy - .6 * Math.abs(ox * dy - oy * dx); return s2 > a.s ? { s: s2, p } : a; }, { s: -Infinity, p: null }).p;   // far out along its direction, near the middle of that edge
+    const need = Math.max(3, outOf(t) + 2);
+    out[t.id] = pts.filter(p => !taken.has(p[0])).sort((a, b2) => Math.hypot(a[1] - anchor[1], a[2] - anchor[2]) - Math.hypot(b2[1] - anchor[1], b2[2] - anchor[2])).slice(0, need).map(p => p[0]);
+    out[t.id].forEach(k => taken.add(k));
+  });
+  return out;
+}
+const exOutCount = (ex, t) => { const n = (t.roster || []).length, o = +ex.settings?.out || 0; return o > 0 ? Math.min(o, n) : n; };
+// A new level for a Pokémon already on a roster: Standard / Smogon re-pick their moves for the level; Random and copies keep theirs
+function exRelevel(m, L) {
+  L = Math.max(1, Math.min(100, L | 0));
+  if (m.source === 'standard') return { ...exStandard(m.species, L), uid: m.uid, gender: m.gender };
+  if (m.source === 'smogon') return { ...exSmogon(m.species, L, m.buildIdx || 0), uid: m.uid, gender: m.gender, buildIdx: m.buildIdx || 0 };
+  return { ...m, level: L };
+}
+// Build the battle from the setup: every roster Pokémon becomes a unit; the first N of each team start out (the rest wait on the bench)
+function exBuildBattle(ex) {
+  const teams = (ex.teams || []).filter(t => (t.roster || []).length), units = {};
+  for (const t of teams) { const n = exOutCount(ex, t); t.roster.forEach((m, i) => { const u = exUnit(t.id, m); u.out = i < n; units[u.id] = u; }); }
+  const map = ex.map || {};
+  return { units, init: shuffle(Object.keys(units)), teams: teams.map(t => ({ id: t.id, name: t.name, color: t.color, ai: t.ai ?? true })), names: {}, aiStyle: ex.settings?.aiStyle || 'smart',
+    noMap: false, started: false, over: null, turn: null, needs: [], log: [`Exhibition: ${teams.map(t => t.name).join(' vs ')}.`], kos: [], catches: [], choices: [], seenAb: {},
+    timers: [], hazards: [], grid: { cells: map.cells || [], blocked: map.blocked || [] } };
+}
+
+// ---- Exhibition list ----
+function screenExhibitions() {
+  app.innerHTML = `<div class="row" style="margin-bottom:18px"><div><h1>Exhibitions</h1><div class="muted">Any number of teams on a big map. Nothing here touches your campaigns.</div></div>
+      <div class="spacer"></div><button class="btn ghost" onclick="go('#/')">◀ Campaigns</button><button class="btn primary" id="exNew">＋ New exhibition</button></div>
+    <div id="exList" class="grid"><div class="muted">Loading…</div></div>`;
+  document.getElementById('exNew').onclick = async () => {
+    try {
+      const teams = [exNewTeam([])]; teams.push(exNewTeam(teams));
+      const id = await DB.add('exhibitions', exPack({ name: 'Exhibition', phase: 'setup', settings: { level: 50, out: 0, starts: 'zones', walls: 'some', dice: 'app', aiStyle: 'smart' }, teams, map: exGenMap(24, 16, 'some') }));
+      go('#/x/' + id);
+    } catch (e) { saveErr(e); }
+  };
+  unwatch = DB.watchCol('exhibitions', list0 => {
+    const el = document.getElementById('exList'); if (!el) return; const list = list0.map(exUnpack);
+    el.innerHTML = list.length ? list.sort((a, b) => (b.createdAt?.seconds ?? b.createdAt ?? 0) - (a.createdAt?.seconds ?? a.createdAt ?? 0)).map(x => `<div class="card camp" onclick="go('#/x/${x.id}')">
+        <h3>${esc(x.name || 'Exhibition')}</h3>
+        <div class="row" style="gap:6px">${(x.teams || []).map(t => `<span class="pill"><span class="sw" style="background:${esc(t.color)}"></span>${esc(t.name)} · ${(t.roster || []).length}</span>`).join('')}</div>
+        <div class="muted" style="font-size:.9rem;margin-top:6px">${x.phase === 'battle' ? (x.battle?.over ? 'Finished' : 'Battle in progress') : 'Setting up'} · map ${x.map?.w || '?'} × ${x.map?.h || '?'}</div></div>`).join('')
+      : `<div class="card empty" style="grid-column:1/-1">No exhibitions yet. Tap <b>New exhibition</b>.</div>`;
+  });
+}
+
+// ---- One exhibition: setup, then the battle ----
+function screenExhibition(id) {
+  let ex, campaigns = null;
+  const path = EX(id), upd = patch => DB.update(path, exPack(patch)).catch(saveErr);
+  const setTeams = teams => upd({ teams });
+  const draw = () => {
+    if (ex === undefined) { app.innerHTML = `<div class="card muted">Loading…</div>`; return; }
+    if (!ex) { app.innerHTML = `<div class="card empty">Exhibition not found. <a href="#/x">Back</a></div>`; return; }
+    if (ex.phase === 'battle' && ex.battle) return drawBattle();
+    drawSetup();
+  };
+  // Battle: the same battle screen campaigns use, saving into this exhibition
+  const drawBattle = () => {
+    if (!document.getElementById('exBattle')) app.innerHTML = `<div class="row" style="margin-bottom:12px"><button class="btn small ghost" onclick="go('#/x')">◀ Exhibitions</button><h2 style="margin:0">${esc(ex.name || 'Exhibition')}</h2></div><div id="exBattle"></div>`;
+    const teamStarts = ex.settings?.starts === 'ffa' ? {} : exZones(ex.map || {}, ex.battle.teams || [], t => Object.values(ex.battle.units).filter(u => u.side === t.id && u.out).length);
+    const mis = { cells: ex.map?.cells || [], blocked: ex.map?.blocked || [], starts: [], wilds: [], hazards: [], teamStarts, battle: ex.battle };
+    const c = { settings: { dice: ex.settings?.dice || 'app', wildAI: 'off' }, players: [], colors: {}, takenFinals: [] };
+    const ctx = { c, mis, cid: null, misNum: null, path, viewer: 'dm', redraw: () => drawBattle(),   // redraw = with the latest saved battle
+      exBack: () => { if (confirm('Back to setup? This battle is thrown away (the teams and map stay).')) upd({ phase: 'setup', battle: DB.DEL }); },
+      exRematch: () => upd({ battle: exBuildBattle(ex) }) };
+    const drawBattleArea = () => { const area = document.getElementById('exBattle'); if (area) battleView(area, ctx); };
+    drawBattleArea();
+  };
+  const seg = (opts, cur, attr) => `<div class="seg">${opts.map(([v, l]) => `<button aria-pressed="${v === cur}" data-${attr}="${v}">${l}</button>`).join('')}</div>`;
+  const drawSetup = () => {
+    const st = ex.settings || {}, teams = ex.teams || [], map = ex.map || exGenMap(24, 16, 'some');
+    const zones = st.starts === 'ffa' ? {} : exZones(map, teams, t => exOutCount(ex, t));
+    const total = teams.reduce((a, t) => a + (t.roster || []).length, 0);
+    const monRow = (t, m, i) => `<div class="unitrow"><span class="ring" style="border-color:${esc(t.color)}">${monImg(m.species, m.shiny, 'spr xs')}</span>
+      <div style="flex:1;min-width:0"><div><b>${esc(m.species)}</b>${genderSym(m.gender)} <span class="pill">${{ standard: 'Standard', smogon: 'Smogon', random: 'Random', copy: 'Copy' }[m.source] || ''}</span>${m.source === 'smogon' && m.build ? ` <span class="muted" style="font-size:.8rem">${esc(m.build)}</span>` : ''}${m.copiedFrom ? ` <span class="muted" style="font-size:.8rem">from ${esc(m.copiedFrom)}</span>` : ''}</div>
+        <div class="muted" style="font-size:.85rem">${esc(m.nature || '')} · ${esc(lockedAbility(m.final) || m.ability || '')} · ${(m.moves || []).map(esc).join(', ')}</div></div>
+      <label class="row" style="gap:4px"><span class="muted">Lv</span><input type="number" min="1" max="100" value="${m.level}" data-mlv="${t.id}|${i}" style="width:64px"></label>
+      ${m.source === 'smogon' ? (() => { const bs = BUILDS_DATA?.[m.final] || []; return bs.length > 1 ? `<select data-mbuild="${t.id}|${i}" style="max-width:120px">${bs.map((x, j) => `<option value="${j}" ${j === (m.buildIdx || 0) ? 'selected' : ''}>${esc(x.build || 'Build ' + (j + 1))}</option>`).join('')}</select>` : ''; })() : ''}
+      <button class="icon-btn" data-mdel="${t.id}|${i}" title="Remove">✕</button></div>`;
+    app.innerHTML = `<div class="row" style="margin-bottom:12px"><button class="btn small ghost" onclick="go('#/x')">◀ Exhibitions</button><div class="spacer"></div><button class="btn small ghost" id="exDel">Delete exhibition</button></div>
+    <div class="stack">
+      <div class="card stack">
+        <label class="field"><span>Name</span><input type="text" id="exName" value="${esc(ex.name || '')}" maxlength="60"></label>
+        <div class="two">
+          <div><div class="muted" style="margin-bottom:6px">Level for everyone</div><div class="row"><input type="number" id="exLv" min="1" max="100" value="${st.level || 50}" style="width:80px"><button class="btn small" id="exLvAll">Set everyone</button></div>
+            <div class="muted" style="font-size:.8rem;margin-top:4px">New Pokémon start at this level. Teams and single Pokémon can be changed below.</div></div>
+          <div><div class="muted" style="margin-bottom:6px">Out at once (per team)</div><div class="row"><input type="number" id="exOut" min="0" max="999" value="${st.out || 0}" style="width:80px"><span class="muted">0 = the whole team</span></div></div>
+        </div>
+        <div class="two">
+          <div><div class="muted" style="margin-bottom:6px">Dice for Pokémon you play</div>${seg(Object.entries(DICE), st.dice || 'app', 'exdice')}<div class="muted" style="font-size:.8rem;margin-top:4px">Computer Pokémon always roll instantly.</div></div>
+          <div><div class="muted" style="margin-bottom:6px">Computer style</div>${seg(Object.entries(AI_STYLE), st.aiStyle || 'smart', 'exstyle')}</div>
+        </div>
+      </div>
+      <div class="card stack">
+        <div class="row"><h2 style="margin:0">Map</h2><div class="spacer"></div><span class="muted">${map.w} × ${map.h} · ${map.cells.length - (map.blocked || []).length} open hexes</span></div>
+        <div class="two">
+          <label class="field"><span>Width (6–${EX_MAX.w})</span><input type="number" id="exW" min="6" max="${EX_MAX.w}" value="${map.w}"></label>
+          <label class="field"><span>Height (6–${EX_MAX.h})</span><input type="number" id="exH" min="6" max="${EX_MAX.h}" value="${map.h}"></label>
+        </div>
+        <div class="two">
+          <div><div class="muted" style="margin-bottom:6px">Walls</div>${seg(Object.entries(EX_WALLS), st.walls || 'some', 'exwalls')}</div>
+          <div><div class="muted" style="margin-bottom:6px">Starting spots</div>${seg(Object.entries(EX_STARTS), st.starts || 'zones', 'exstarts')}</div>
+        </div>
+        <div class="row"><button class="btn small" id="exMap">🎲 New map</button><span class="muted" style="font-size:.85rem">${st.starts === 'ffa' ? 'Free for all: every Pokémon can start on any open hex (the computer scatters its own).' : 'Team zones (◆) are lit when you place; any open hex still works.'}</span></div>
+        <svg class="board" id="exBoard" data-view="exsetup"></svg>
+      </div>
+      ${teams.map(t => `<div class="card stack">
+        <div class="row"><input type="color" value="${esc(t.color)}" data-tcolor="${t.id}" style="width:44px;height:40px;padding:0;border:none;background:none">
+          <input type="text" value="${esc(t.name)}" data-tname="${t.id}" maxlength="30" style="flex:1;min-width:120px">
+          <button class="chip ${(t.ai ?? true) ? 'on' : ''}" data-tai="${t.id}">${(t.ai ?? true) ? '🤖 Computer' : '🎮 You'}</button>
+          ${teams.length > 2 ? `<button class="icon-btn" data-tdel="${t.id}" title="Remove team">✕</button>` : ''}</div>
+        <div class="row"><span class="muted">${(t.roster || []).length} Pokémon</span><div class="spacer"></div><input type="number" min="1" max="100" value="${st.level || 50}" data-tlvv="${t.id}" style="width:70px"><button class="btn small ghost" data-tlv="${t.id}">Set team level</button></div>
+        ${(t.roster || []).map((m, i) => monRow(t, m, i)).join('') || '<div class="muted">No Pokémon yet.</div>'}
+        <div class="row" style="gap:6px">
+          <input type="text" list="exSpecies" placeholder="Species…" data-tsp="${t.id}" style="flex:1;min-width:140px">
+          <button class="btn small" data-tadd="${t.id}" data-src="standard">+ Standard</button>
+          <button class="btn small" data-tadd="${t.id}" data-src="smogon">+ Smogon</button>
+        </div>
+        <div class="row" style="gap:6px"><input type="number" min="1" max="99" value="1" data-trn="${t.id}" style="width:64px"><button class="btn small" data-trand="${t.id}">🎲 Add random</button>
+          <button class="btn small" data-tcopy="${t.id}">Copy from a campaign</button></div>
+      </div>`).join('')}
+      <div class="row"><button class="btn" id="exTeam">＋ Add team</button><div class="spacer"></div><span class="muted">${total} Pokémon on ${teams.length} teams</span><button class="btn primary" id="exStart">▶ Start battle</button></div>
+    </div>
+    <datalist id="exSpecies">${exSpeciesList().map(n => `<option value="${esc(n)}">`).join('')}</datalist>`;
+    renderBoard(document.getElementById('exBoard'), { cells: map.cells, blocked: map.blocked,
+      tiles: Object.entries(zones).flatMap(([tid, ks]) => ks.map(k => ({ key: k, text: '◆', color: teams.find(t => t.id === tid)?.color || 'var(--accent)' }))) }, null);
+    const $ = id2 => document.getElementById(id2), each = (sel, f) => app.querySelectorAll(sel).forEach(x => f(x));
+    const teamIdx = tid => teams.findIndex(t => t.id === tid);
+    const withTeam = (tid, f) => { const ts = clone(teams), t = ts[teamIdx(tid)]; if (!t) return; f(t, ts); setTeams(ts); };
+    const lvl = () => Math.max(1, Math.min(100, +$('exLv').value || st.level || 50));
+    $('exName').onchange = e => upd({ name: e.target.value.trim() || 'Exhibition' });
+    $('exLv').onchange = () => upd({ 'settings.level': lvl() });
+    $('exLvAll').onclick = () => { const L = lvl(); upd({ 'settings.level': L, teams: teams.map(t => ({ ...t, roster: (t.roster || []).map(m => exRelevel(m, L)) })) }); };
+    $('exOut').onchange = e => upd({ 'settings.out': Math.max(0, +e.target.value || 0) });
+    each('[data-exdice]', b2 => b2.onclick = () => upd({ 'settings.dice': b2.dataset.exdice }));
+    each('[data-exstyle]', b2 => b2.onclick = () => upd({ 'settings.aiStyle': b2.dataset.exstyle }));
+    each('[data-exwalls]', b2 => b2.onclick = () => upd({ 'settings.walls': b2.dataset.exwalls, map: exGenMap(map.w, map.h, b2.dataset.exwalls) }));
+    each('[data-exstarts]', b2 => b2.onclick = () => upd({ 'settings.starts': b2.dataset.exstarts }));
+    const newMap = () => upd({ map: exGenMap(+$('exW').value || map.w, +$('exH').value || map.h, st.walls || 'some') });
+    $('exMap').onclick = newMap; $('exW').onchange = newMap; $('exH').onchange = newMap;
+    $('exTeam').onclick = () => setTeams([...clone(teams), exNewTeam(teams)]);
+    $('exDel').onclick = async () => { if (!confirm(`Delete "${ex.name || 'Exhibition'}"? This can't be undone.`)) return; await DB.remove(path).catch(saveErr); go('#/x'); };
+    each('[data-tname]', x => x.onchange = () => withTeam(x.dataset.tname, t => { t.name = x.value.trim() || t.name; }));
+    each('[data-tcolor]', x => x.onchange = () => withTeam(x.dataset.tcolor, t => { t.color = x.value; }));
+    each('[data-tai]', x => x.onclick = () => withTeam(x.dataset.tai, t => { t.ai = !(t.ai ?? true); }));
+    each('[data-tdel]', x => x.onclick = () => { const t = teams[teamIdx(x.dataset.tdel)]; if ((t.roster || []).length && !confirm(`Remove ${t.name} and its ${t.roster.length} Pokémon?`)) return; setTeams(teams.filter(y => y.id !== t.id)); });
+    each('[data-tlv]', x => x.onclick = () => { const L = +app.querySelector(`[data-tlvv="${x.dataset.tlv}"]`).value || 50; withTeam(x.dataset.tlv, t => { t.roster = (t.roster || []).map(m => exRelevel(m, L)); }); });
+    each('[data-tadd]', x => x.onclick = () => {
+      const tid = x.dataset.tadd, name = app.querySelector(`[data-tsp="${tid}"]`).value.trim(), sp = exSpeciesList().find(n => n.toLowerCase() === name.toLowerCase());
+      if (!sp) return toast(name ? `No Pokémon called "${name}"` : 'Type a species first');
+      const m = x.dataset.src === 'smogon' ? exSmogon(sp, lvl()) : exStandard(sp, lvl());
+      if (m.note) toast(m.note);
+      withTeam(tid, t => { t.roster = [...(t.roster || []), m]; });
+    });
+    each('[data-trand]', x => x.onclick = () => { const n = Math.max(1, Math.min(99, +app.querySelector(`[data-trn="${x.dataset.trand}"]`).value || 1)); withTeam(x.dataset.trand, t => { t.roster = [...(t.roster || []), ...Array.from({ length: n }, () => exRandom(lvl()))]; }); });
+    each('[data-tcopy]', x => x.onclick = () => copyModal(x.dataset.tcopy));
+    const at = s2 => { const [tid, i] = s2.split('|'); return [tid, +i]; };
+    each('[data-mdel]', x => x.onclick = () => { const [tid, i] = at(x.dataset.mdel); withTeam(tid, t => { t.roster.splice(i, 1); }); });
+    each('[data-mlv]', x => x.onchange = () => { const [tid, i] = at(x.dataset.mlv); withTeam(tid, t => { t.roster[i] = exRelevel(t.roster[i], +x.value || 1); }); });
+    each('[data-mbuild]', x => x.onchange = () => { const [tid, i] = at(x.dataset.mbuild); withTeam(tid, t => { const m = t.roster[i]; t.roster[i] = { ...exSmogon(m.species, m.level, +x.value), uid: m.uid, gender: m.gender, buildIdx: +x.value }; }); });
+    $('exStart').onclick = () => {
+      const ready = teams.filter(t => (t.roster || []).length);
+      if (ready.length < 2) return toast('At least two teams need Pokémon');
+      const b = exBuildBattle(ex), open = map.cells.length - (map.blocked || []).length, out = Object.values(b.units).filter(u => u.out).length;
+      if (out > open) return toast(`${out} Pokémon start out but the map has only ${open} open hexes — make the map bigger or lower "Out at once"`);
+      upd({ phase: 'battle', battle: b });
+    };
+  };
+  // Copy from a campaign: pick a campaign, then tick Pokémon from any player's team (copies — the originals never change)
+  const copyModal = tid => openModal(async (card, close, redraw) => {
+    card.innerHTML = `<h2 style="margin:0">Copy from a campaign</h2><div class="muted">Loading campaigns…</div>`;
+    if (!campaigns) campaigns = await new Promise(res => { const stop = DB.watchCol('campaigns', list => { res(list); setTimeout(() => stop?.()); }); });
+    let cid = null, teamsOf = null; const picked = new Set();
+    const paint = () => {
+      const c = campaigns.find(x => x.id === cid);
+      card.innerHTML = `<h2 style="margin:0">Copy from a campaign</h2><div class="muted">Copies keep everything (IVs, EVs, nature, ability, moves, level). The campaign isn't changed.</div>
+        <div class="seg">${campaigns.filter(x => !x.archived).map(x => `<button aria-pressed="${x.id === cid}" data-cc="${x.id}">${esc(x.name)}</button>`).join('') || '<span class="muted">No campaigns.</span>'}</div>
+        ${cid && !teamsOf ? '<div class="muted">Loading teams…</div>' : ''}
+        ${cid && teamsOf ? (c.players || []).map(p => `<div><b>${esc(p.name)}</b><div class="row" style="gap:6px;margin-top:6px">${(teamsOf[p.id] || []).map(m => m.ivs ? `<button class="chip ${picked.has(p.id + '|' + m.uid) ? 'on' : ''}" data-cm="${p.id}|${m.uid}">${monImg(m.species, m.shiny, 'spr xs')}${esc(m.species)} <span class="muted">Lv ${m.level}</span></button>` : `<span class="chip done">${esc(m.species)} (not set up)</span>`).join('') || '<span class="muted">No Pokémon.</span>'}</div></div>`).join('') : ''}
+        <div class="row"><div class="spacer"></div><button class="btn ghost" id="ccX">Cancel</button><button class="btn primary" id="ccOk" ${picked.size ? '' : 'disabled'}>Copy ${picked.size || ''}</button></div>`;
+      card.querySelectorAll('[data-cc]').forEach(b2 => b2.onclick = async () => { cid = b2.dataset.cc; teamsOf = null; picked.clear(); paint();
+        teamsOf = await new Promise(res => { const stop = DB.watchCol(`campaigns/${cid}/players`, list => { res(Object.fromEntries(list.map(d => [d.id, d.team || []]))); setTimeout(() => stop?.()); }); }); paint(); });
+      card.querySelectorAll('[data-cm]').forEach(b2 => b2.onclick = () => { const k = b2.dataset.cm; picked.has(k) ? picked.delete(k) : picked.add(k); paint(); });
+      card.querySelector('#ccX').onclick = close;
+      card.querySelector('#ccOk').onclick = () => {
+        const cName = c?.name || 'campaign', mons = [...picked].map(k => { const [pid, uid] = k.split('|'), m = (teamsOf[pid] || []).find(x => x.uid === uid), pn = (c.players || []).find(p => p.id === pid)?.name;
+          return exCopy(m, `${pn || 'player'} · ${cName}`); }).filter(Boolean);
+        const ts = clone(ex.teams || []), t = ts.find(x => x.id === tid); if (t) { t.roster = [...(t.roster || []), ...mons]; setTeams(ts); }
+        close();
+      };
+    };
+    paint();
+  });
+  draw();   // "Loading…" until the record arrives
+  unwatch = DB.watchDoc(path, d0 => { const d = exUnpack(d0); ex = d; if (!(d?.phase === 'battle' && d.battle)) document.getElementById('exBattle')?.remove(); draw(); });
 }
 
 // ---- Settings (saved on this device only) ----
