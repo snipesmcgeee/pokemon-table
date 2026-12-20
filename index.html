@@ -1557,7 +1557,7 @@ function pickNext(b) {
   act.forEach(u => u.meter += k);
   const ready = elig.filter(u => need(u) <= 0);
   const stall = x => abil(b, x) === 'Stall' ? 1 : 0;   // Stall: always last among Pokémon whose meters fill together
-  ready.sort((a, b2) => (b2.v?.afterYou ? 1 : 0) - (a.v?.afterYou ? 1 : 0) || stall(a) - stall(b2) || currentSpeed(b2, b) - currentSpeed(a, b) || (a.side === b2.side ? 0 : a.side === 'p' ? -1 : 1) || b.init.indexOf(a.id) - b.init.indexOf(b2.id));
+  ready.sort((a, b2) => (b2.v?.afterYou ? 1 : 0) - (a.v?.afterYou ? 1 : 0) || stall(a) - stall(b2) || currentSpeed(b2, b) - currentSpeed(a, b) || (a.side === b2.side ? 0 : teamRank(b, a.side) - teamRank(b, b2.side)) || b.init.indexOf(a.id) - b.init.indexOf(b2.id));
   const win = ready[0];
   if (ready.length > 1 && currentSpeed(ready[1], b) === currentSpeed(win, b) && ready[1].side === win.side && stall(ready[1]) === stall(win)) {
     b.init = [...b.init.filter(id => id !== win.id), win.id];   // won a tie on the hidden list → goes to the bottom
@@ -1588,7 +1588,15 @@ function startTurn(b) {   // hand the turn to the next Pokémon, if nothing is w
   }
 }
 const blog = (b, msg) => { b.log = [...(b.log || []), msg].slice(-200); markSeen(b, msg); };
-const sideName = (b, u) => u.side === 'w' ? 'wild' : (b.names?.[u.owner] || 'player');
+// ---- Teams ----
+// A campaign battle has two sides: 'p' (the players) and 'w' (wild). An exhibition battle has b.teams, a list of
+// { id, name, color }, and can hold any number of teams; each Pokémon's .side is its team's id. These helpers work for both,
+// so a campaign battle behaves exactly as before.
+const sidesOf = b => b.teams ? b.teams.map(t => t.id) : ['p', 'w'];
+const teamOf = (b, side) => (b.teams || []).find(t => t.id === side);
+const teamRank = (b, side) => b.teams ? sidesOf(b).indexOf(side) : (side === 'p' ? 0 : 1);   // ties: players before wild, else team order
+const sideLabel = (b, side, players = 'player') => b.teams ? (teamOf(b, side)?.name || 'team') : side === 'w' ? 'wild' : players;
+const sideName = (b, u) => b.teams ? sideLabel(b, u.side) : u.side === 'w' ? 'wild' : (b.names?.[u.owner] || 'player');
 
 // End of turn: burn and poison damage, then the next turn.
 function finishTurn(b) {
@@ -1727,6 +1735,12 @@ function faint(b, v, killer) {
   const left = team.filter(u => !u.fainted && !u.out);
   if (left.length) b.needs = [...(b.needs || []), { side: v.side, owner: v.owner }];   // choose a replacement
   else if (v.side === 'p' && !team.some(u => u.out && !u.fainted)) blog(b, `${sideName(b, v)} has no Pokémon left and is out of this mission.`);
+  if (b.teams) {   // exhibition: the battle ends when one team (or none) is left standing
+    const alive = sidesOf(b).filter(sd => Object.values(b.units).some(u => u.side === sd && !u.fainted));
+    if (!alive.includes(v.side)) blog(b, `${sideName(b, v)} has no Pokémon left.`);
+    if (alive.length <= 1) { b.over = 'teams'; b.winner = alive[0] || null; blog(b, alive.length ? `${sideLabel(b, alive[0])} wins!` : 'No one is left standing — a draw.'); }
+    return;
+  }
   const wildLeft = Object.values(b.units).some(u => u.side === 'w' && !u.fainted);
   const playersLeft = Object.values(b.units).some(u => u.side === 'p' && !u.fainted);
   if (!wildLeft) { b.over = 'players'; blog(b, 'Every wild Pokémon is down — the mission is won!'); }
@@ -2218,7 +2232,7 @@ function enterField(b, u) {
   if (STRONG_WEATHER[a]) setWeather(b, STRONG_WEATHER[a], u, true);
   const tx = { 'Electric Surge': 'electric', 'Grassy Surge': 'grassy', 'Misty Surge': 'misty', 'Psychic Surge': 'psychic', 'Hadron Engine': 'electric' }[a];
   if (tx) setTerrain(b, tx, u);
-  if (a === 'Screen Cleaner') { let n = 0; for (const k of ['reflect', 'lightscreen', 'auroraveil']) for (const sd of ['p', 'w']) if (timerOn(b, k, sd)) { removeTimer(b, k, sd); n++; } if (n) say('every screen was removed'); }
+  if (a === 'Screen Cleaner') { let n = 0; for (const k of ['reflect', 'lightscreen', 'auroraveil']) for (const sd of sidesOf(b)) if (timerOn(b, k, sd)) { removeTimer(b, k, sd); n++; } if (n) say('every screen was removed'); }
   if (a === 'Teraform Zero') { if (b.weather || b.terrain) { b.weather = null; b.terrain = null; say('weather and terrain cleared'); } }
   if (a === 'Download') { const fs = foes(b, u); if (fs.length) { const d = fs.reduce((s, f) => s + stat(f, 'def'), 0), sd = fs.reduce((s, f) => s + stat(f, 'spd'), 0); say(applyStages(u, d < sd ? { atk: 1 } : { spa: 1 }, b, u)); } }
   if (a === 'Intrepid Sword' && !ab(u).swordUsed) { ab(u).swordUsed = true; say(applyStages(u, { atk: 1 }, b, u)); }
@@ -2469,10 +2483,10 @@ function tickTimers(b, actor) {
     const trainerOn = Object.values(b.units).some(x => x.side === t.tside && x.owner === t.owner && onField(b, x));
     const counts = setter && onField(b, setter) ? actor.id === t.setter : trainerOn ? (actor.side === t.tside && actor.owner === t.owner) : true;
     if (!counts) continue;
-    if (--t.left <= 0) { b.timers = b.timers.filter(x => x !== t); blog(b, `${TIMER_NAME[t.k] || t.k}${t.side ? ` (${t.side === 'w' ? 'wild' : 'player'} side)` : ''} ended.`); if (t.k === 'magicroom') for (const x of fieldUnits(b)) checkConsumables(b, x); }
+    if (--t.left <= 0) { b.timers = b.timers.filter(x => x !== t); blog(b, `${TIMER_NAME[t.k] || t.k}${t.side ? ` (${sideLabel(b, t.side)} side)` : ''} ended.`); if (t.k === 'magicroom') for (const x of fieldUnits(b)) checkConsumables(b, x); }
   }
 }
-const timersText = b => (b.timers || []).map(t => `${TIMER_NAME[t.k] || t.k}${t.side ? ` (${t.side === 'w' ? 'wild' : 'players'})` : ''} · ${t.left} left`).join(' · ');
+const timersText = b => (b.timers || []).map(t => `${TIMER_NAME[t.k] || t.k}${t.side ? ` (${sideLabel(b, t.side, 'players')})` : ''} · ${t.left} left`).join(' · ');
 
 // Guards (Wide Guard, Quick Guard, Crafty Shield) cover the setter's allies within 3 hexes until the setter's next turn.
 function guardedBy(b, t, kind) {
@@ -2696,7 +2710,7 @@ function endOfTurnEffects(b, u) {
   if (u.fainted) return;
   if (v.octolock) { if (src(v.octolock)) blog(b, `Octolock squeezes ${u.name}: ${applyStages(u, { def: -1, spd: -1 }, b, b.units[v.octolock])}.`); else delete v.octolock; }
   if (v.syrup > 0) { blog(b, `Sticky syrup slows ${u.name}: ${applyStages(u, { spe: -1 }, b, null)}.`); v.syrup--; }
-  for (const side of ['p', 'w']) if (timerOn(b, 'seaoffire', side) && side === u.side && !u.types.includes('Fire')) hurt(b, u, u.maxHp / 8, 'the sea of fire');
+  if (timerOn(b, 'seaoffire', u.side) && !u.types.includes('Fire')) hurt(b, u, u.maxHp / 8, 'the sea of fire');
   if (u.fainted) return;
   if (v.yawn && --v.yawn <= 0) { delete v.yawn; if (canSleepNow(b, u)) { blog(b, `${u.name} fell asleep from the yawn.`); giveStatus(b, u, 'slp', null, sleepTurnsFromD6(1 + randInt(6))); } }
   for (const k of ['taunt', 'healBlock', 'throatChop', 'magnetRise', 'telekinesis', 'laserFocus']) if (v[k] > 0 && --v[k] === 0) { delete v[k]; if (k !== 'laserFocus') blog(b, `${u.name}'s ${{ taunt: 'Taunt', healBlock: 'Heal Block', throatChop: 'Throat Chop', magnetRise: 'Magnet Rise', telekinesis: 'Telekinesis', embargo: 'Embargo' }[k]} wore off.`); }
@@ -3545,7 +3559,7 @@ async function targetEffect(env, u, t, base, { dealt }) {
     case 'Conversion 2': { const lm = tv.lastMove && getMove(tv.lastMove); if (!lm) { blog(b, 'But it failed.'); break; } const res = Object.keys(TYPE_CHART).filter(tp => (TYPE_CHART[lm.type]?.[tp] ?? 1) < 1 && !u.types.includes(tp)); if (!res.length) { blog(b, 'But it failed.'); break; } u.types = [res[randInt(res.length)]]; blog(b, `${u.name} became ${u.types[0]} type.`); break; }
     case 'Mind Reader': case 'Lock-On': uv.lockOn = { target: t.id, left: 1 }; blog(b, `${u.name} took aim at ${t.name} — its next move can't miss.`); break;
     case 'Acupressure': { const ks = ['atk', 'def', 'spa', 'spd', 'spe', 'acc', 'eva'].filter(k => (t.stages[k] || 0) < 6); if (!ks.length) { blog(b, 'But it failed.'); break; } const k = ks[randInt(ks.length)]; blog(b, `${t.name}: ${applyStages(t, { [k]: 2 }, b, u)}.`); break; }
-    case 'Defog': { const n = clearTilesNear(b, u, 3); if (!t.fainted && t.id !== u.id) blog(b, `${t.name}: ${applyStages(t, { eva: -1 }, b, u)}.`); for (const k of ['reflect', 'lightscreen', 'auroraveil', 'safeguard', 'mist']) for (const sd of ['p', 'w']) if (timerOn(b, k, sd)) { removeTimer(b, k, sd); blog(b, `${TIMER_NAME[k]} was blown away.`); } if (b.terrain) clearTerrain(b); if (n) blog(b, `Defog cleared ${n} hazard tile${n > 1 ? 's' : ''} within 3 hexes.`); break; }
+    case 'Defog': { const n = clearTilesNear(b, u, 3); if (!t.fainted && t.id !== u.id) blog(b, `${t.name}: ${applyStages(t, { eva: -1 }, b, u)}.`); for (const k of ['reflect', 'lightscreen', 'auroraveil', 'safeguard', 'mist']) for (const sd of sidesOf(b)) if (timerOn(b, k, sd)) { removeTimer(b, k, sd); blog(b, `${TIMER_NAME[k]} was blown away.`); } if (b.terrain) clearTerrain(b); if (n) blog(b, `Defog cleared ${n} hazard tile${n > 1 ? 's' : ''} within 3 hexes.`); break; }
     case 'Roar': case 'Whirlwind': case 'Dragon Tail': case 'Circle Throw': if (hit || base.category === 'Status') await forceOut(env, u, t, base); break;
     case 'Instruct': {
       const lm = tv.lastMove;
@@ -3569,7 +3583,7 @@ async function sketch(env, u, t) {
 // ---- Self, side and field moves (return 'done' when handled, 'fail' when it failed, or nothing to carry on) ----
 async function selfOrFieldMove(env, u, base, targetIds) {
   const b = env.b, mis = env.mis, name = base.name, v = vol(u), aa = abil(b, u);
-  const side = u.side, sideTxt = side === 'w' ? 'the wild side' : `${b.names?.[u.owner] || 'the player'}'s side`;
+  const side = u.side, sideTxt = b.teams ? `${sideLabel(b, side)}'s side` : side === 'w' ? 'the wild side' : `${b.names?.[u.owner] || 'the player'}'s side`;
   if (PROTECT_KINDS[name]) { v.protect = PROTECT_KINDS[name]; blog(b, `${u.name} is protecting itself until its next turn.`); return 'done'; }
   if (name === 'Endure') { v.endure = true; blog(b, `${u.name} braced itself — it will survive any hit with at least 1 HP until its next turn.`); return 'done'; }
   if (['Wide Guard', 'Quick Guard', 'Crafty Shield'].includes(name)) { v.guard = { [{ 'Wide Guard': 'wide', 'Quick Guard': 'quick', 'Crafty Shield': 'crafty' }[name]]: true }; blog(b, `${name} covers ${u.name} and allies within 3 hexes until its next turn.`); return 'done'; }
@@ -3589,7 +3603,15 @@ async function selfOrFieldMove(env, u, base, targetIds) {
     case 'Haze': for (const x of fieldUnits(b)) { x.stages = keepBoosts(b, x, u, Object.fromEntries(STAGE_KEYS.map(k => [k, 0]))); if (stickyHeld(b, x, u)) blog(b, `${x.name}'s Sticky Hold keeps its boosts.`); } blog(b, 'All stat changes were removed.'); return 'done';
     case 'Perish Song': { let n = 0; for (const x of fieldUnits(b)) if (x.v?.perish == null && abil(b, x) !== 'Soundproof') { vol(x).perish = 3; vol(x).perishBy = u.id; n++; } blog(b, n ? 'Everyone who heard the song will faint in 3 turns!' : 'But it failed.'); return 'done'; }
     case 'Fairy Lock': v.fairyLock = true; blog(b, `No one can switch out until ${u.name}'s next turn.`); return 'done';
-    case 'Court Change': { for (const t of b.timers || []) if (t.side) t.side = t.side === 'p' ? 'w' : 'p'; for (const h of b.hazards || []) h.side = h.side === 'p' ? 'w' : 'p'; blog(b, 'The two sides swapped their effects and hazard tiles.'); return 'done'; }
+    case 'Court Change': {
+      if (b.teams) {   // exhibition (Jack, Dec 20 2026): the user's team swaps effects and hazard tiles with the nearest foe's team
+        const fs = foes(b, u), near = fs.length ? (b.noMap || !u.pos || u.pos === 'table' ? fs[0] : [...fs].filter(x => x.pos && x.pos !== 'table').sort((p, q) => hexDistance(u.pos, p.pos) - hexDistance(u.pos, q.pos))[0] || fs[0]) : null;
+        if (!near) { blog(b, 'But it failed — there is no foe team on the field.'); return 'fail'; }
+        const A = u.side, B = near.side, flip = sd => sd === A ? B : sd === B ? A : sd;
+        for (const t of b.timers || []) if (t.side) t.side = flip(t.side); for (const h of b.hazards || []) h.side = flip(h.side);
+        blog(b, `${sideLabel(b, A)} and ${sideLabel(b, B)} swapped their effects and hazard tiles.`); return 'done';
+      }
+      for (const t of b.timers || []) if (t.side) t.side = t.side === 'p' ? 'w' : 'p'; for (const h of b.hazards || []) h.side = h.side === 'p' ? 'w' : 'p'; blog(b, 'The two sides swapped their effects and hazard tiles.'); return 'done'; }
     case 'Rototiller': case 'Flower Shield': { const xs = fieldUnits(b).filter(x => x.types.includes('Grass') && (name === 'Flower Shield' || grounded(b, x))); if (!xs.length) { blog(b, 'But it failed.'); return 'fail'; } for (const x of xs) blog(b, `${x.name}: ${applyStages(x, name === 'Rototiller' ? { atk: 1, spa: 1 } : { def: 1 }, b, u)}.`); return 'done'; }
     case 'Gear Up': case 'Magnetic Flux': { const xs = [u, ...allies(b, u)].filter(x => ['Plus', 'Minus'].includes(abil(b, x))); if (!xs.length) { blog(b, 'But it failed.'); return 'fail'; } for (const x of xs) blog(b, `${x.name}: ${applyStages(x, name === 'Gear Up' ? { atk: 1, spa: 1 } : { def: 1, spd: 1 }, b, u)}.`); return 'done'; }
     case 'Wish': {   // Jack, Nov 9 2026: the user picks its own hex or one next to it (range 0–1)
@@ -3725,9 +3747,9 @@ async function afterMove(env, u, base, r) {
   if (['Spit Up'].includes(name)) { applyStages(u, { def: -(v.stockpile || 0), spd: -(v.stockpile || 0) }, b, u); v.stockpile = 0; }
   const pc = /Pledge$/.test(name) && pledgeCombo(b, u, base);
   if (pc && r.anyHit) {
-    const pair = [name, pc.move].sort().join('+'), foeSide = u.side === 'p' ? 'w' : 'p';
+    const pair = [name, pc.move].sort().join('+'), foeSide = b.teams ? ([r.firstHit, ...(r.targets || [])].find(x => x && x.side !== u.side)?.side || null) : u.side === 'p' ? 'w' : 'p';   // exhibition: the target's team (Jack, Dec 20 2026)
     const k = { 'Fire Pledge+Grass Pledge': ['seaoffire', foeSide], 'Grass Pledge+Water Pledge': ['swamp', foeSide], 'Fire Pledge+Water Pledge': ['rainbow', u.side] }[pair];
-    if (k) { addTimer(b, k[0], u, 4, k[1]); blog(b, `The pledges combined: ${TIMER_NAME[k[0]]} (4 of ${u.name}'s turns)!`); }
+    if (k && k[1]) { addTimer(b, k[0], u, 4, k[1]); blog(b, `The pledges combined: ${TIMER_NAME[k[0]]} (4 of ${u.name}'s turns)!`); }
   }
   if ((HAZARD_MOVES[name] && base.category !== 'Status') && r.anyHit) startTiles(env, u, HAZARD_MOVES[name]);
   if (['U-turn', 'Volt Switch', 'Flip Turn'].includes(name) && r.anyHit) await selfSwitch(env, u, r.firstHit, base);
@@ -4459,7 +4481,7 @@ function battleView(el, ctx) {
   const units = Object.values(b.units);
   const turnU = b.turn ? b.units[b.turn.id] : null;
   const myTurn = controls(turnU) && !b.over;
-  const ringOf = u => u.side === 'w' ? 'var(--ink)' : colorOf(c, u.owner);
+  const ringOf = u => b.teams ? (teamOf(b, u.side)?.color || 'var(--accent)') : u.side === 'w' ? 'var(--ink)' : colorOf(c, u.owner);
   if (BUI.place && (b.units[BUI.place]?.pos || b.units[BUI.place]?.fainted)) BUI.place = null;   // done placing
 
   // Which hexes light up, and what a tap does
@@ -4594,7 +4616,7 @@ function battleView(el, ctx) {
 
   // Turn panel for whoever controls the acting Pokémon
   let turnHTML = '';
-  if (b.over) turnHTML = `<div class="banner ok"><b>${b.over === 'players' ? 'Victory!' : b.over === 'wild' ? 'The wild Pokémon won.' : 'Battle ended by the DM.'}</b> ${isDM ? 'Tap Finish mission when ready.' : 'Waiting for the DM to finish the mission.'}</div>`;
+  if (b.over) turnHTML = `<div class="banner ok"><b>${b.over === 'players' ? 'Victory!' : b.over === 'wild' ? 'The wild Pokémon won.' : b.over === 'teams' ? (b.winner ? `${esc(sideLabel(b, b.winner))} wins!` : 'Draw — no one is left standing.') : 'Battle ended by the DM.'}</b> ${isDM ? 'Tap Finish mission when ready.' : 'Waiting for the DM to finish the mission.'}</div>`;
   else if (!b.started) turnHTML = `<div class="banner warn">${isDM ? 'Send out wild Pokémon from the bench and place everyone, then tap <b>Start turns</b>.' : 'Place your Pokémon on a start hex. The DM starts the turns.'}</div>`;
   else if (!turnU) turnHTML = `<div class="muted">Waiting…</div>`;
   else if (!myTurn) turnHTML = `<div class="turnnow"><span class="sw" style="background:${ringOf(turnU)}"></span><b>${esc(turnU.name)}</b>&nbsp;is up (${esc(sideName(b, turnU))}).</div>`;
@@ -4730,7 +4752,7 @@ function battleView(el, ctx) {
     cells: mis.cells, blocked: mis.blocked, starts: mis.starts, wilds: mis.wilds, reach: lit, aim,
     selected: turnU?.pos && turnU.pos !== 'table' ? turnU.pos : null,
     units: units.filter(u => onField(b, u)).map(u => ({ key: u.pos, img: spriteUrl(getPokemon(u.name), u.shiny), ring: ringOf(u), hp: u.hp / u.maxHp, mine: u.side === 'p' && u.owner === viewer, status: u.status, gender: u.gender, tags: boardTags(u), hidden: !!(u.v?.charging && SEMI_INVULN[u.v.charging.move]) })),
-    tiles: (b.hazards || []).map(h => ({ key: h.hex, text: HAZARD_ICON[h.kind] + (h.layers > 1 ? h.layers : ''), color: h.side === 'w' ? 'var(--ink)' : 'var(--accent)' }))
+    tiles: (b.hazards || []).map(h => ({ key: h.hex, text: HAZARD_ICON[h.kind] + (h.layers > 1 ? h.layers : ''), color: b.teams ? (teamOf(b, h.side)?.color || 'var(--accent)') : h.side === 'w' ? 'var(--ink)' : 'var(--accent)' }))
   }, tap || (isDM ? key => { const u = units.find(x => onField(b, x) && x.pos === key); if (u) { BUI.dmMove = u.id; ctx.redraw(); } } : null));
 
   // Animate the meter bars from where they were to where they are now (a CSS transition; costs nothing between turns)
