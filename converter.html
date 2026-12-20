@@ -137,7 +137,8 @@ function convertWorkbook(wb) {
         total: num(g(r, 'Total')),
         abilities: [clean(g(r, 'Ability 1')), clean(g(r, 'Ability 2'))].filter(Boolean),
         hidden: clean(g(r, 'Hidden Ability')),
-        weight: num(g(r, 'Weight (kg)')) ?? num(g(r, 'Weight')),   // kg; used by Low Kick, Grass Knot, Heavy Slam, Heat Crash, Heavy/Light Metal
+        weight: num(g(r, 'Weight (kg)')) ?? num(g(r, 'Weight')),
+        gender: (v => { v = String(v || '').toLowerCase(); if (!v) return null; if (/genderless/.test(v)) return 'N'; if (/female only/.test(v)) return 'F'; if (/male only/.test(v)) return 'M'; const m = v.match(/([\d.]+)\s*%\s*male/); return m ? +m[1] / 100 : null; })(g(r, 'Gender')),   // optional: 'M' / 'F' / 'N' or the male share   // kg; used by Low Kick, Grass Knot, Heavy Slam, Heat Crash, Heavy/Light Metal
         battleFormOf: clean(g(r, 'Battle Form Of')),   // in-battle form of this Pokémon (e.g. Darmanitan (Zen Mode) → Darmanitan); blank otherwise
         evolution: numOrText(g(r, 'Evolution')), realEvolution: clean(g(r, 'Real Evolution')),
         spriteId: clean(g(r, 'Sprite ID')) === null ? null : String(clean(g(r, 'Sprite ID'))),
@@ -236,6 +237,27 @@ function nextEvolution(final, currentName) {
 `function startersForType(type) { return STARTERS_DATA.filter(s => s.type === type); }`);
   }
 
+  // ---- Builds (optional tab): standard builds shown on the Plan screen ----
+  if (wb.Sheets['Builds']) {
+    const B = table('Builds', ['Final', 'Pokémon', 'Build', 'Source', 'Nature', 'Ability', 'Ability Slot', 'EVs', 'IVs That Matter', 'Moves', 'Notes']);
+    const g = (r, c) => B.idx[c] === undefined ? null : r[B.idx[c]];
+    const SK = { hp: 'hp', atk: 'atk', def: 'def', spa: 'spa', spatk: 'spa', spd: 'spd', spdef: 'spd', spe: 'spe', speed: 'spe' }, key = t => SK[String(t).toLowerCase().replace(/[^a-z]/g, '')];
+    const builds = {}; let bad = 0;
+    for (const r of B.rows) {
+      const final = num(g(r, 'Final')); if (final === null) { bad++; continue; }
+      const evs = {}; for (const part of String(clean(g(r, 'EVs')) || '').split('/')) { const m = part.trim().match(/^(\d+)\s+(.+)$/); if (m && key(m[2])) evs[key(m[2])] = Math.min(252, +m[1]); else if (part.trim()) bad++; }
+      const ivStats = String(clean(g(r, 'IVs That Matter')) || '').split(',').map(x => key(x.trim())).filter(Boolean);
+      const moves = String(clean(g(r, 'Moves')) || '').split('/').map(x => x.split(/\s+or\s+/).map(y => y.trim()).filter(Boolean)).filter(x => x.length);
+      const slot = clean(g(r, 'Ability Slot')); const b = { build: clean(g(r, 'Build')), source: clean(g(r, 'Source')), nature: clean(g(r, 'Nature')), ability: clean(g(r, 'Ability')), slot: slot === null ? null : String(slot), evs, ivStats, moves, notes: clean(g(r, 'Notes')) };
+      for (const k of Object.keys(b)) if (b[k] === null) delete b[k];
+      (builds[final] = builds[final] || []).push(b);
+    }
+    if (bad) warnings.push(`Builds: ${bad} cell(s) couldn't be read (check Final numbers and EVs like "252 Atk / 4 SpD")`);
+    counts.Builds = B.rows.length;
+    files['builds.js'] = js(`Standard builds (${B.rows.length})`, 'BUILDS_DATA', builds,
+`function buildsForFinal(final) { return BUILDS_DATA[final] || []; }`);
+  }
+
   // ---- Looks ----
   const K = table('Looks', ['Final', 'Pokémon', 'Look APIID', 'Look', 'Sprite (HOME)']);
   if (K) {
@@ -303,6 +325,7 @@ function nextEvolution(final, currentName) {
         accuracy: acc === '—' ? null : num(acc), alwaysHits: acc === '—',
         pp: num(g(r, 'PP')), priority: num(g(r, 'Priority')) || 0, hits: numOrText(g(r, 'Hits')),
         target: clean(g(r, 'Target')), effect: clean(g(r, 'Effect')),
+        ...(clean(g(r, 'This Game')) ? { game: clean(g(r, 'This Game')) } : {}),   // optional: what it does in this game (shown instead of Effect)
         tags: TAGS.filter(t => M.idx[t] !== undefined && clean(r[M.idx[t]])),
         tmMinLevel: num(g(r, 'TM Min Level')),   // optional: the lowest level this move can be taken as a TM re-roll
         fx: moveEffects(c => g(r, c)),
@@ -322,7 +345,7 @@ function getMove(name) { return MOVES[name] || null; }`);
   const A = table('Abilities', ['APIID', 'ShowdownID', 'Ability', 'Effect']);
   if (A) {
     const g = (r, c) => A.idx[c] === undefined ? null : r[A.idx[c]];
-    const ab = A.rows.map(r => ({ apiId: clean(g(r, 'APIID')), sdId: clean(g(r, 'ShowdownID')), name: clean(g(r, 'Ability')), effect: clean(g(r, 'Effect')) }));
+    const ab = A.rows.map(r => ({ apiId: clean(g(r, 'APIID')), sdId: clean(g(r, 'ShowdownID')), name: clean(g(r, 'Ability')), effect: clean(g(r, 'Effect')), ...(clean(g(r, 'This Game')) ? { game: clean(g(r, 'This Game')) } : {}) }));
     const abNames = new Set(ab.map(a => a.name));
     const missing = new Set();
     dex.forEach(p => [...p.abilities, p.hidden].filter(Boolean).forEach(a => { if (!abNames.has(a)) missing.add(a); }));

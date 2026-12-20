@@ -258,6 +258,11 @@ table.stats tr.up { background: var(--ok-soft); } table.stats tr.down { backgrou
 .plansum { font-size: .85rem; margin-top: 4px; }
 .pickcard .bst { color: var(--ink); }
 .grades { display: flex; flex-wrap: wrap; gap: 4px; justify-content: center; }
+.builds summary { cursor: pointer; }
+.gsym { font-weight: 800; margin-left: 3px; } .gsym.m { color: #2f7fd1; } .gsym.f { color: #d6457a; }
+.gametag { font-style: normal; font-size: .68rem; font-weight: 700; padding: 0 6px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); white-space: nowrap; vertical-align: 1px; }
+.build { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; }
+.build.on { border-color: var(--accent); }
 .grade { font-size: .72rem; padding: 1px 7px; border-radius: 999px; background: var(--surface-2); color: var(--ink); white-space: nowrap; }
 .grade b { font-weight: 800; }
 .grade.g-S { background: #f2c94c; color: #3a2c00; } .grade.g-A { background: #2e9e5b; color: #fff; } .grade.g-B { background: #2f7fd1; color: #fff; }
@@ -305,6 +310,7 @@ details.card > summary { cursor: pointer; list-style: revert; }
 <script src="data/moves.js"></script>
 <script src="data/abilities.js"></script>
 <script src="data/movepool.js"></script>
+<script src="data/builds.js"></script>
 
 <script type="module">
 // ═══ 4. STORAGE ════════════════════════════════════════════════════════
@@ -1121,7 +1127,8 @@ function screenPlayer(cid, pid) {
     team = d?.team || [];
     // Every Pokémon has 10 EVs per level (max 510). Top up any that are short (fixes teams made before this rule was wired in).
     const fixed = team.map(m => { const have = STAT_KEYS.reduce((a, k) => a + (m.evs?.[k] || 0), 0) + (m.evPending || 0), want = Math.min(510, 10 * (m.level || 1)); return have < want ? { ...m, evPending: (m.evPending || 0) + want - have } : m; });
-    if (fixed.some((m, i) => m !== team[i])) { DB.set(PLAYER(cid, pid), { team: fixed }).catch(saveErr); return; }
+    const sexed = withGenders(fixed);   // Nov 9 2026: teams made before genders get one roll each, kept for good
+    if (sexed.some((m, i) => m !== team[i])) { DB.set(PLAYER(cid, pid), { team: sexed }).catch(saveErr); return; }
     if (c) draw();
   });
   const saveMon = async (uid, patch) => {
@@ -1148,7 +1155,7 @@ function screenPlayer(cid, pid) {
     return `<div class="card stack"><h2 style="margin:0">Your team (${shown.length})</h2><div class="row" style="gap:8px;align-items:center;font-size:.85rem"><span class="muted">Sort by</span><div class="seg" id="rosterSort"><button aria-pressed="${sortBy === 'now'}" data-rsort="now">Total stats now</button><button aria-pressed="${sortBy === 'final'}" data-rsort="final">Final BST</button></div></div>${[...sortFn(shown.filter(m => m.step === 'done')), ...shown.filter(m => m.step !== 'done')].map(m => {
       const p = getPokemon(m.species);
       return `<div class="moncard">${monImg(m.species, m.shiny)}<div class="stack" style="flex:1;min-width:0">
-        <div><b style="font-size:1.1rem">${esc(m.species)}</b> ${m.shiny ? '<span class="pill">★ Shiny</span>' : ''}<div class="muted" style="font-size:.9rem">Lv ${m.level} · ${(p?.types || []).join(' / ')} · becomes ${esc(m.finalName)} (BST ${finalBST(m) || '?'})</div></div>
+        <div><b style="font-size:1.1rem">${esc(m.species)}</b>${genderSym(m.gender)} ${m.shiny ? '<span class="pill">★ Shiny</span>' : ''}<div class="muted" style="font-size:.9rem">Lv ${m.level} · ${(p?.types || []).join(' / ')} · becomes ${esc(m.finalName)} (BST ${finalBST(m) || '?'})</div></div>
         ${m.step === 'done' ? `<div style="font-size:.92rem"><div>${esc(m.nature)} (${natureTag(m.nature)}) · ${esc(m.ability)}${m.abilitySlot === 'H' ? ' <span class="pill">Hidden</span>' : ''}</div>
             <div class="statline">${statLine(m)}</div>
             <div class="muted">IVs ${STAT_KEYS.map(k => m.ivs[k]).join(' / ')}${m.evs && STAT_KEYS.some(k => m.evs[k]) ? ` · EVs ${STAT_KEYS.map(k => m.evs[k]).join(' / ')}` : ''}</div><div>${m.moves.map(esc).join(' · ')}</div>
@@ -1196,7 +1203,7 @@ function screenPlayer(cid, pid) {
       if (!s || picking) return;
       if (!confirm(`Pick ${s.startsAs}? It becomes ${s.pick} at the end of its line.`)) return;
       picking = true;
-      const mon = { uid: 'm' + Date.now().toString(36) + randInt(1e6).toString(36), final: s.final, finalName: s.pick, species: s.startsAs, pickType: s.type,
+      const mon = { uid: 'm' + Date.now().toString(36) + randInt(1e6).toString(36), final: s.final, finalName: s.pick, species: s.startsAs, pickType: s.type, gender: rollGender(s.final),
         level: 1, shiny: true, evs: Object.fromEntries(STAT_KEYS.map(k => [k, 0])), evPending: 10, ivs: null, ivRolls: null,
         nature: null, natureRolls: null, ability: null, abilitySlot: null, abilityRolls: null, moves: [], step: 'ivs' };
       try {   // only the current picker can write here, so these steps can't collide
@@ -1319,7 +1326,7 @@ function screenSetup(cid, pid, uid) {
       body = `<div class="card stack"><h2 style="margin:0">Ability</h2>
         <div class="muted">${esc(m.species)} can have ${[...(p.abilities || []), p.hidden ? p.hidden + ' (hidden)' : null].filter(Boolean).map(esc).join(', ')}. D100: 91–100 is the hidden ability.</div>
         ${!opts.length ? `<div class="row"><div class="spacer"></div><button class="btn primary" id="rollAb">🎲 Roll ability${isCatch ? '' : ' ×3'}</button></div>`
-          : `<div class="stack">${opts.map(o => `<button class="opt wide ${o.name === abPick ? 'on' : ''}" data-ab="${esc(o.name)}" data-slot="${o.slot}"><small>Roll ${o.roll}${o.slot === 'H' ? ' · Hidden' : ''}</small><b>${esc(o.name)}</b><span class="muted">${esc(getAbility(o.name)?.effect || '')}</span></button>`).join('')}</div>
+          : `<div class="stack">${opts.map(o => `<button class="opt wide ${o.name === abPick ? 'on' : ''}" data-ab="${esc(o.name)}" data-slot="${o.slot}"><small>Roll ${o.roll}${o.slot === 'H' ? ' · Hidden' : ''}</small><b>${esc(o.name)}</b><span class="muted">${abDesc(o.name)}</span></button>`).join('')}</div>
             <div class="row"><div class="spacer"></div><button class="btn primary" id="keepAb">Keep ${esc(abPick)} ▶</button></div>`}</div>`;
     } else if (m.step === 'shiny') {
       body = `<div class="card stack"><h2 style="margin:0">Shiny roll</h2>
@@ -1332,7 +1339,7 @@ function screenSetup(cid, pid, uid) {
       body = `<div class="card stack"><h2 style="margin:0">Moves</h2>
         <div class="muted">Pick up to 4 from the level-up moves ${esc(m.species)} knows at level ${m.level}. You can swap them between missions.</div>
         <div class="stack">${list.map(mv => { const d = getMove(mv) || {};
-          return `<button class="opt wide ${movePick.includes(mv) ? 'on' : ''}" data-mv="${esc(mv)}"><small>${d.type || ''} · ${d.category || ''}${d.power ? ' · Power ' + d.power : ''}${d.accuracy ? ' · Acc ' + d.accuracy : d.alwaysHits ? ' · Always hits' : ''}</small><b>${esc(mv)}</b><span class="muted">${esc(d.effect || '')}</span></button>`; }).join('')}</div>
+          return `<button class="opt wide ${movePick.includes(mv) ? 'on' : ''}" data-mv="${esc(mv)}"><small>${d.type || ''} · ${d.category || ''}${d.power ? ' · Power ' + d.power : ''}${d.accuracy ? ' · Acc ' + d.accuracy : d.alwaysHits ? ' · Always hits' : ''}</small><b>${esc(mv)}</b><span class="muted">${mvDesc(d)}</span></button>`; }).join('')}</div>
         <div class="row"><span class="muted">${movePick.length} / 4 chosen</span><div class="spacer"></div><button class="btn primary" id="keepMoves" ${movePick.length ? '' : 'disabled'}>Finish setup ✓</button></div></div>`;
     }
     app.innerHTML = `
@@ -1493,9 +1500,16 @@ const abilityOptions = species => { const p = getPokemon(species) || {}; return 
 function newUnit(base) {
   return { status: null, slp: 0, tox: 0, stages: Object.fromEntries(STAGE_KEYS.map(k => [k, 0])), meter: 0, pos: null, out: false, fainted: false, kos: 0, ...base };
 }
+// ---- Genders (Jack, Nov 9 2026): permanent per Pokémon, following its final form (lines like Gallade or Froslass lock it) ----
+// Pokedex Gender column: 'M' / 'F' / 'N' (genderless) or the male share. Old data without it: 50/50.
+const genderOfFinal = final => { const l = getLine(final), p = getPokemon(l?.name) || getPokemon(l?.path?.[l.path.length - 1]?.name); return p?.gender ?? 0.5; };
+const rollGender = final => { const g = genderOfFinal(final); return typeof g === 'string' ? g : randInt(1000) < Math.round(g * 1000) ? 'M' : 'F'; };
+const genderSym = g => g === 'M' ? '<span class="gsym m" title="Male">♂</span>' : g === 'F' ? '<span class="gsym f" title="Female">♀</span>' : '';
+const opposite = (a, b2) => !!a?.gender && !!b2?.gender && a.gender !== 'N' && b2.gender !== 'N' && a.gender !== b2.gender;
+const withGenders = team => team.map(m => m.gender || !m.final ? m : { ...m, gender: rollGender(m.final) });
 function unitFromMon(pid, mon) {
   const stats = statsFor(mon.species, mon.ivs, mon.evs || {}, mon.level, mon.nature);
-  return initPP(newUnit({ id: 'p_' + mon.uid, side: 'p', owner: pid, ref: mon.uid, final: mon.final, name: mon.species, level: mon.level, shiny: !!mon.shiny,
+  return initPP(newUnit({ id: 'p_' + mon.uid, side: 'p', owner: pid, ref: mon.uid, final: mon.final, name: mon.species, level: mon.level, shiny: !!mon.shiny, gender: mon.gender || rollGender(mon.final),
     types: getPokemon(mon.species)?.types || [], stats, maxHp: stats.hp, hp: stats.hp, ability: lockedAbility(mon.final) || mon.ability, moves: mon.moves || [], ivs: mon.ivs || null, sketched: (mon.sketched || []).length,
     calc: { ivs: mon.ivs || {}, evs: mon.evs || {}, nature: mon.nature || null }, ppBonus: mon.ppBonus || {} }));   // calc: to work out battle-form stats
 }
@@ -1524,7 +1538,7 @@ function unitFromWild(final, level, setup, random = false) {   // random = true 
   const species = finale ? FINALE.first : formAtLevel(final, level);
   const ivs = wildIVs(level, random), evs = wildEVs(level, random);
   const stats = statsFor(species, ivs, evs, level, null);
-  return initPP(newUnit({ id: 'w_' + String(final).replace(/\W/g, '_'), side: 'w', owner: 'dm', ref: final, final, name: species, level, shiny: false,
+  return initPP(newUnit({ id: 'w_' + String(final).replace(/\W/g, '_'), side: 'w', owner: 'dm', ref: final, final, name: species, level, shiny: false, gender: rollGender(final),
     types: getPokemon(species)?.types || [], stats, maxHp: stats.hp, hp: stats.hp, ivs, evs, calc: { ivs, evs, nature: null },
     ability: finale ? FINALE.firstAbility : lockedAbility(final) || setup?.ability || abilityOptions(species)[0] || '', moves: setup?.moves?.length ? setup.moves : defaultWildMoves(species, level),
     ...(finale ? { phase2: FINALE.then } : {}), ...feudSetup(final, level) }));
@@ -1639,17 +1653,33 @@ function feudRevive(b, v, killer) {
   const spots = NEIGHBORS.map(([dq, dr]) => (q + dq) + ',' + (r0 + dr)).filter(k => (!cells.size || cells.has(k)) && !bl.has(k) && !occ.has(k));
   if (spots.length) { v.pos = spots.sort((p2, q2) => far(q2) - far(p2))[0]; blog(b, `${v.name} lands next to ${rival.name}.`); }
 }
-// Who catches a wild Pokémon that fainted: the player's Pokémon that knocked it out; else the one that caused it (hazard tile,
-// poison / burn, Leech Seed, Curse, Salt Cure, binding); else the player's Pokémon that last damaged it; else null (the DM picks).
-function catchCredit(b, v, killer) {
-  if (killer && killer.side === 'p') return killer;
-  const by = v.koBy && b.units[v.koBy]; if (by?.side === 'p') return by;
-  const hit = [...(b.ev || [])].reverse().find(e => e.k === 'hit' && e.to === v.id && e.dmg > 0 && b.units[e.by]?.side === 'p');
-  return hit ? b.units[hit.by] : null;
+// Who gets a wild Pokémon's catch and KO re-roll (Jack, Nov 9 2026) — first that applies:
+// 1. the player's Pokémon that knocked it out; 2. the player's Pokémon whose effect finished it (hazard tile, poison / burn,
+// Leech Seed, Curse, Salt Cure, binding, Perish Song / Body, Destiny Bond, Rough Skin, Iron Barbs, Aftermath, Innards Out,
+// Spiky Shield, Liquid Ooze, Bad Dreams, its weather, the confusion it caused); 3. it knocked itself out with its own move →
+// that move's player targets (several: the one that last damaged it, else random); 4. the player's Pokémon that last damaged it;
+// 5. another wild Pokémon knocked it out → that wild Pokémon carries it (whoever gets credit for the carrier gets both);
+// 6. the closest player's Pokémon on the map; 7. physical-map campaigns: the DM picks.
+function catchCredit(b, v, killer, lastPos) {
+  if (killer && killer.side === 'p') return { cr: killer };
+  const by = v.koBy && b.units[v.koBy]; if (by?.side === 'p') return { cr: by };
+  const lastHit = ids => [...(b.ev || [])].reverse().find(e => e.k === 'hit' && e.to === v.id && e.dmg > 0 && b.units[e.by]?.side === 'p' && (!ids || ids.includes(e.by)));
+  if ((!killer || killer === v) && b.curMove?.by === v.id) {
+    const ts = (b.curMove.targets || []).filter(id => id !== v.id && b.units[id]?.side === 'p');
+    if (ts.length) { const h = lastHit(ts); return { cr: b.units[h ? h.by : ts[randInt(ts.length)]] }; }
+  }
+  const hit = lastHit(); if (hit) return { cr: b.units[hit.by] };
+  const carrier = killer && killer !== v && killer.side === 'w' ? killer : by && by !== v && by.side === 'w' ? by : null;
+  if (carrier) return { carry: carrier };
+  const near = lastPos && !b.noMap ? Object.values(b.units).filter(x => x.side === 'p' && x.out && !x.fainted && x.pos) : [];
+  if (near.length) { const d = x => hexDistance(lastPos, x.pos), m = Math.min(...near.map(d)), ties = near.filter(x => d(x) === m); return { cr: ties[randInt(ties.length)], near: true }; }
+  return {};
 }
+// An indirect KO (hazard, poison, Leech Seed, last damager, DM pick) still earns its re-roll.
+function creditKO(b, v, cr) { cr.kos = (cr.kos || 0) + 1; b.kos = [...(b.kos || []), { by: cr.id, victim: v.id, indirect: true }]; }
 function awardCatch(b, v, cr, indirect) {
-  b.catches = [...(b.catches || []), { pid: cr.owner, final: v.final, species: v.name, by: cr.id }]; b.taken = [...(b.taken || []), v.final];
-  if (indirect) { cr.kos = (cr.kos || 0) + 1; b.kos = [...(b.kos || []), { by: cr.id, victim: v.id, indirect: true }]; }   // the KO (re-roll) goes with it
+  b.catches = [...(b.catches || []), { pid: cr.owner, final: v.final, species: v.name, by: cr.id, ...(v.gender ? { gender: v.gender } : {}) }]; b.taken = [...(b.taken || []), v.final];
+  if (indirect) creditKO(b, v, cr);   // the KO (re-roll) goes with it
   blog(b, `${sideName(b, cr)} caught ${v.name}! (${indirect ? `credited to ${cr.name}` : `KO by ${cr.name}`})`);
 }
 // A Pokémon faints: KO credit, catch, and who must send out a replacement.
@@ -1660,7 +1690,7 @@ function faint(b, v, killer) {
     if ((v.feudLevel ?? FEUD.final) < FEUD.final || byRival) return feudRevive(b, v, killer || (byRival ? b.units[v.feud] : null));
   }
   if (v.feud) for (const x of Object.values(b.units)) if (x.feud === v.id) { delete x.feud; blog(b, `With its rival gone, ${x.name} turns on the trainers!`); }
-  const bond = v.v?.destinyBond;
+  const bond = v.v?.destinyBond, lastPos = v.pos;
   restoreIllusion(b, v); revertForm(b, v);   // it faints as its real self (catches record the real species)
   if (v.v?.grudge && b.curMove && b.curMove.by !== v.id && b.units[b.curMove.by]?.side !== v.side) {   // Grudge: the move that knocked it out loses all its PP
     const k = b.units[b.curMove.by]; if (k && ppOf(k, b.curMove.name) !== Infinity) { k.pp[b.curMove.name] = 0; blog(b, `${v.name}'s Grudge: ${k.name}'s ${b.curMove.name} lost all its PP!`); }
@@ -1670,18 +1700,28 @@ function faint(b, v, killer) {
   blog(b, `${v.name} fainted!`);
   note(b, { k: 'faint', to: v.id, side: v.side, owner: v.owner });
   dropVolatiles(b, v);
-  if (bond && killer && killer.side !== v.side && !killer.fainted) { blog(b, `${v.name} took ${killer.name} down with it (Destiny Bond)!`); killer.hp = 0; faint(b, killer, null); }
+  if (bond && killer && killer.side !== v.side && !killer.fainted) { blog(b, `${v.name} took ${killer.name} down with it (Destiny Bond)!`); killer.hp = 0; killer.koBy = v.id; faint(b, killer, null); delete killer.koBy; }
   if (!killer) onKO(b, null, v);
   if (killer && killer.id !== v.id) {
     onKO(b, killer, v);
     killer.kos = (killer.kos || 0) + 1;
     b.kos = [...(b.kos || []), { by: killer.id, victim: v.id }];
   }
-  if (v.side === 'w') {   // Every wild knockout is a catch (Jack, Nov 4 2026) unless that Pokémon is already taken
-    const cr = catchCredit(b, v, killer);
-    if ((b.taken || []).includes(v.final)) blog(b, `${v.name} can't be caught (that Pokémon is already taken).`);
-    else if (cr) awardCatch(b, v, cr, cr !== killer);
-    else { addChoice(b, { id: v.id, kind: 'catch' }); blog(b, `No trainer's Pokémon knocked ${v.name} out — the DM picks who catches it.`); }
+  if (v.side === 'w') {   // Every wild knockout is a catch (Jack, Nov 4 2026) unless that Pokémon is already taken; a taken one still earns its re-roll (Nov 9)
+    const items = [{ id: v.id, own: true }, ...(v.carried || []).map(id => ({ id }))]; delete v.carried;
+    const c = catchCredit(b, v, killer, lastPos), taken = x => (b.taken || []).includes(b.units[x.id].final);
+    if (c.carry) { c.carry.carried = [...(c.carry.carried || []), ...items.map(x => x.id)]; blog(b, `${c.carry.name} knocked out its own ally — whoever gets credit for ${c.carry.name} also gets ${items.map(x => b.units[x.id].name).join(' and ')}.`); }
+    else for (const x of items) {
+      const w = b.units[x.id], direct = x.own && c.cr === killer;
+      if (c.cr && c.near) blog(b, `No one caused ${w.name}'s knockout — credit goes to the closest trainer's Pokémon, ${c.cr.name}.`);
+      if (taken(x)) {
+        blog(b, `${w.name} can't be caught (that Pokémon is already taken).`);
+        if (c.cr && !direct) { creditKO(b, w, c.cr); blog(b, `${c.cr.name} gets the KO (re-roll).`); }
+        else if (!c.cr) { addChoice(b, { id: w.id, kind: 'ko' }); blog(b, `No trainer's Pokémon knocked ${w.name} out — the DM picks who gets the KO (re-roll).`); }
+      }
+      else if (c.cr) awardCatch(b, w, c.cr, !direct);
+      else { addChoice(b, { id: w.id, kind: 'catch' }); blog(b, `No trainer's Pokémon knocked ${w.name} out — the DM picks who catches it.`); }
+    }
   }
   const team = Object.values(b.units).filter(u => u.side === v.side && u.owner === v.owner);
   const left = team.filter(u => !u.fainted && !u.out);
@@ -1863,6 +1903,7 @@ function mimicry(b, u) {
   u.types = t ? [t] : baseTypes(u);
 }
 const heal = (u, amt) => { if (u.v?.healBlock > 0) return 0; const h = Math.min(u.maxHp - u.hp, Math.max(1, Math.floor(amt))); u.hp += h; return h; };
+const hurtBy = (b, u, amt, why, srcId) => { u.koBy = srcId || null; const d = hurt(b, u, amt, why); delete u.koBy; return d; };   // indirect damage credited to srcId
 const hurt = (b, u, amt, why, killer = null) => {
   if (abil(b, u) === 'Magic Guard' || u.fainted || shieldedFrom(b, u, killer)) return 0;
   const d = Math.min(u.hp, Math.max(1, Math.floor(amt))); u.hp -= d;
@@ -1993,7 +2034,7 @@ function hitThreshold(move, att, def, b) {
     if (def.v?.telekinesis || def.v?.glaiveRush || (MINIMIZE_HIT.has(move.name) && def.v?.minimized)) return null;
   }
   if (move.alwaysHits || move.accuracy == null) return null;
-  let acc = ['Attract', 'Captivate'].includes(move.name) ? 50 : move.accuracy;   // Jack's rule: no genders here, so these hit 50% of the time
+  let acc = move.accuracy;   // Nov 9 2026: genders are in, so Attract / Captivate use their normal accuracy
   const aa = b ? abil(b, att) : null, da = b ? defAb(b, att, def) : null, w = b ? weatherNow(b) : null;
   if (b && ['Thunder', 'Hurricane'].includes(move.name) && sunFor(b, att)) acc = 50;
   if (da === 'Wonder Skin' && move.category === 'Status') acc = Math.min(acc, 50);
@@ -2037,7 +2078,7 @@ function calcDamage({ b, att, def, move, roll, crit, spread, x: X = {} }) {
     if (aa === 'Tough Claws' && contact) pw(1.3, aa);
     if (aa === 'Sheer Force' && hasSecondary(mv)) pw(1.3, aa);
     if (aa === 'Punk Rock' && mv.tags?.includes('Sound')) pw(1.3, aa);
-    if (aa === 'Rivalry' && b.rival?.[att.id + '>' + def.id] != null) pw(b.rival[att.id + '>' + def.id] ? 1.25 : .75, aa);
+    if (aa === 'Rivalry' && att.gender && def.gender && att.gender !== 'N' && def.gender !== 'N') pw(att.gender === def.gender ? 1.25 : .75, aa);   // real genders (Nov 9 2026)
     if (aa === 'Analytic' && def.id !== att.id && actedSince(b, att, def)) pw(1.3, aa);
     if (aa === 'Sand Force' && w === 'sand' && ['Rock', 'Ground', 'Steel'].includes(mv.type)) pw(1.3, aa);
     if (ab(att).charged && mv.type === 'Electric') pw(2, 'Charged');
@@ -2158,6 +2199,7 @@ function calcDamage({ b, att, def, move, roll, crit, spread, x: X = {} }) {
 // ---- When abilities trigger outside the damage formula ----
 // A Pokémon arrives on the field (battle start, send-out, switch-in).
 function enterField(b, u) {
+  if (u.ab?.loaf) u.ab.loaf = false;   // Truant: entering the field resets the count (acts on its first turn), as the games
   if (!onField(b, u) || ab(u).entered) return;
   ab(u).entered = true;
   const a = abil(b, u), say = m => blog(b, `${u.name}'s ${a}: ${m}`);
@@ -2244,6 +2286,10 @@ async function afterHit(b, att, def, mv, dealt, crit, hpBefore, roll) {
     if (da === 'Color Change' && !def.types.includes(mv.type)) { def.types = [mv.type]; blog(b, `${def.name}'s Color Change made it ${mv.type} type.`); }
     if (['Emergency Exit', 'Wimp Out'].includes(da) && halfCrossed && Object.values(b.units).some(x => x.side === def.side && x.owner === def.owner && !x.out && !x.fainted)) {
       blog(b, `${def.name}'s ${da}: it retreats!`); leaveField(b, def); def.out = false; def.pos = null; b.needs = [...(b.needs || []), { side: def.side, owner: def.owner }];
+    } else if (['Emergency Exit', 'Wimp Out'].includes(da) && halfCrossed && !def.fainted && b.grid && att.pos) {   // no bench: it leaps 4 hexes away from the attacker (Jack, Nov 9 2026)
+      const moved = pushAway(b, b.grid, def, att.pos, 4);
+      blog(b, moved.length ? `${def.name}'s ${da}: it leaps ${moved.length} hex${moved.length > 1 ? 'es' : ''} away!` : `${def.name}'s ${da}: it has no room to get away.`);
+      triggerTiles(b, def, moved.slice(-1));
     }
   }
   if (dealt > 0 && !att.fainted && !shieldedFrom(b, att, def)) {   // effects that hit back at the attacker
@@ -2256,13 +2302,13 @@ async function afterHit(b, att, def, mv, dealt, crit, hpBefore, roll) {
         const st = r.total <= 9 ? 'psn' : r.total <= 19 ? 'par' : r.total <= 30 ? 'slp' : null;
         if (st && canGetStatus(att, st, null, b, def)) giveStatus(b, att, st, def, st === 'slp' ? sleepTurnsFromD6((await roll(`${att.name} falls asleep: D6 for turns`, [6])).total) : 0);
       }
-      if (contact && ['Rough Skin', 'Iron Barbs'].includes(da)) hurt(b, att, att.maxHp / 8, `${def.name}'s ${da}`);
+      if (contact && ['Rough Skin', 'Iron Barbs'].includes(da)) hurtBy(b, att, att.maxHp / 8, `${def.name}'s ${da}`, def.id);
       if (contact && ['Gooey', 'Tangling Hair'].includes(da)) blog(b, `${def.name}'s ${da} → ${att.name}: ${applyStages(att, { spe: -1 }, b, def)}`);
       if (contact && ['Mummy', 'Lingering Aroma'].includes(da) && !NO_COPY.has(abil(b, att))) { ab(att).now = da; blog(b, `${att.name}'s ability became ${da}.`); }
       if (contact && da === 'Wandering Spirit' && !NO_COPY.has(abil(b, att))) { const mine = abil(b, att); ab(att).now = 'Wandering Spirit'; ab(def).now = mine; blog(b, `${att.name} and ${def.name} swapped abilities.`); }
-      if (contact && da === 'Aftermath' && def.fainted) hurt(b, att, att.maxHp / 4, `${def.name}'s Aftermath`);
+      if (contact && da === 'Aftermath' && def.fainted) hurtBy(b, att, att.maxHp / 4, `${def.name}'s Aftermath`, def.id);
     }
-    if (da === 'Innards Out' && def.fainted) hurt(b, att, hpBefore, `${def.name}'s Innards Out`);
+    if (da === 'Innards Out' && def.fainted) hurtBy(b, att, hpBefore, `${def.name}'s Innards Out`, def.id);
     if (da === 'Spicy Spray' && !def.fainted) await tryStatus(att, 'brn', def, 100, `${def.name}'s Spicy Spray`);
   }
   if (dealt > 0 && !def.fainted) {   // the attacker's abilities that add effects
@@ -2285,26 +2331,26 @@ function onKO(b, killer, victim) {
 // End of a Pokémon's own turn: weather, terrain and ability effects (before burn/poison damage).
 function endOfTurnAbilities(b, u) {
   const a = abil(b, u), w = weatherNow(b);
-  if (w === 'sand' && !['Rock', 'Ground', 'Steel'].some(t => u.types.includes(t)) && !['Sand Veil', 'Sand Rush', 'Sand Force', 'Overcoat'].includes(a)) hurt(b, u, u.maxHp / 16, 'sandstorm');
-  if (w === 'hail' && !u.types.includes('Ice') && !['Ice Body', 'Snow Cloak', 'Overcoat'].includes(a)) hurt(b, u, u.maxHp / 16, 'hail');
+  if (w === 'sand' && !['Rock', 'Ground', 'Steel'].some(t => u.types.includes(t)) && !['Sand Veil', 'Sand Rush', 'Sand Force', 'Overcoat'].includes(a)) hurtBy(b, u, u.maxHp / 16, 'sandstorm', b.weather?.setter);
+  if (w === 'hail' && !u.types.includes('Ice') && !['Ice Body', 'Snow Cloak', 'Overcoat'].includes(a)) hurtBy(b, u, u.maxHp / 16, 'hail', b.weather?.setter);
   if (u.fainted) return;
   const healMsg = (f, why) => { if (u.hp < u.maxHp) blog(b, `${u.name}'s ${why} restores ${heal(u, u.maxHp * f)} HP.`); };
   if (a === 'Rain Dish' && rainNow(b)) healMsg(1 / 16, a);
   if (a === 'Ice Body' && snowOrHail(b)) healMsg(1 / 16, a);
   if (a === 'Dry Skin' && rainNow(b)) healMsg(1 / 8, a);
-  if (a === 'Dry Skin' && sunFor(b)) hurt(b, u, u.maxHp / 8, 'Dry Skin in the sun');
-  if (a === 'Solar Power' && sunFor(b, u)) hurt(b, u, u.maxHp / 8, 'Solar Power');
+  if (a === 'Dry Skin' && sunFor(b)) hurtBy(b, u, u.maxHp / 8, 'Dry Skin in the sun', b.weather?.setter);
+  if (a === 'Solar Power' && sunFor(b, u)) hurtBy(b, u, u.maxHp / 8, 'Solar Power', b.weather?.setter);
   if (u.fainted) return;
   if (a === 'Hydration' && rainNow(b) && u.status) { blog(b, `${u.name}'s Hydration cured its ${STATUS_NAME[u.status].toLowerCase()} status.`); u.status = null; }
   if (terrainNow(b) === 'grassy' && grounded(b, u)) healMsg(1 / 16, 'Grassy Terrain');
-  if (a === 'Shed Skin' && u.status) { const r = 1 + randInt(100); if (r <= 30) { blog(b, `${u.name}'s Shed Skin cured its status (app roll ${r}).`); u.status = null; } }
+  if (a === 'Shed Skin' && u.status) { const r = 1 + randInt(100); if (r <= 33) { blog(b, `${u.name}'s Shed Skin cured its status (app roll ${r}).`); u.status = null; } }
   if (a === 'Healer') for (const x of allies(b, u)) if (x.status) { const r = 1 + randInt(100); if (r <= 30) { blog(b, `${u.name}'s Healer cured ${x.name} (app roll ${r}).`); x.status = null; } }
   if (a === 'Speed Boost') blog(b, `${u.name}'s Speed Boost: ${applyStages(u, { spe: 1 }, b, u)}`);
   if (a === 'Moody') {
     const ks = ['atk', 'def', 'spa', 'spd', 'spe'], up = ks.filter(k => u.stages[k] < 6), upK = up[randInt(up.length)], dn = ks.filter(k => k !== upK && u.stages[k] > -6), dnK = dn[randInt(dn.length)];
     blog(b, `${u.name}'s Moody (app roll): ${applyStages(u, { ...(upK ? { [upK]: 2 } : {}), ...(dnK ? { [dnK]: -1 } : {}) }, b, u)}`);
   }
-  if (a === 'Bad Dreams') for (const f of foes(b, u)) if (f.status === 'slp' || abil(b, f) === 'Comatose') hurt(b, f, f.maxHp / 8, `${u.name}'s Bad Dreams`);
+  if (a === 'Bad Dreams') for (const f of foes(b, u)) if (f.status === 'slp' || abil(b, f) === 'Comatose') hurtBy(b, f, f.maxHp / 8, `${u.name}'s Bad Dreams`, u.id);
   if (a === 'Slow Start') { ab(u).slowStart = (ab(u).slowStart || 0) + 1; if (ab(u).slowStart === 5) blog(b, `${u.name} got its act together (Slow Start ended).`); }
 }
 
@@ -2332,7 +2378,7 @@ const FIELD_MOVES = { 'Rain Dance': ['weather', 'rain'], 'Sunny Day': ['weather'
   'Electric Terrain': ['terrain', 'electric'], 'Grassy Terrain': ['terrain', 'grassy'], 'Misty Terrain': ['terrain', 'misty'], 'Psychic Terrain': ['terrain', 'psychic'] };
 const WEATHER_HEAL = { Moonlight: 'sun', Synthesis: 'sun', 'Morning Sun': 'sun', 'Shore Up': 'sand' };
 const CODED_MOVES = new Set([...Object.keys(FIELD_MOVES), ...Object.keys(WEATHER_HEAL), 'Weather Ball', 'Terrain Pulse', 'Thunder', 'Hurricane', 'Blizzard', 'Rising Voltage', 'Expanding Force', 'Psyblade', 'Hydro Steam', 'Grassy Glide', 'Steel Roller', 'Ice Spinner', 'Solar Beam', 'Solar Blade']);
-const moveAuto = mv => {   // the move's automation, including the moves handled in code
+const moveAutoBase = mv => {   // the move's automation, including the moves handled in code
   if (!mv) return { auto: 'no', why: '' };
   if (WEIGHT_MOVES.has(mv.name) && !HAS_WEIGHT()) return { auto: 'no', why: 'needs Pokémon weights (the Pokedex Weight column)' };
   if (NOT_YET.has(mv.name)) return { auto: 'partial', why: 'Meloetta\'s form change waits on battle forms' };
@@ -2340,6 +2386,7 @@ const moveAuto = mv => {   // the move's automation, including the moves handled
   if (CODED_MOVES.has(mv.name) || IMPLEMENTED_PARTS.has(mv.name)) return { auto: 'yes', why: '' };
   return { auto: mv.fx?.auto || 'no', why: mv.fx?.why || '' };
 };
+const moveAuto = mv => mv && ITEM_MOVES.has(mv.name) ? { auto: 'yes', why: '' } : moveAutoBase(mv);
 
 // ═══ MOVE MECHANICS (Automation fix list, Oct 2026) ═══════════════════════════
 // The rules Jack set for moves that need the hex map and the turn meter:
@@ -2386,7 +2433,8 @@ const FIELD_EFFECTS = { 'Trick Room': 'trickroom', Gravity: 'gravity', 'Magic Ro
 const TIMER_NAME = { reflect: 'Reflect', lightscreen: 'Light Screen', auroraveil: 'Aurora Veil', tailwind: 'Tailwind', safeguard: 'Safeguard', mist: 'Mist', luckychant: 'Lucky Chant',
   trickroom: 'Trick Room', gravity: 'Gravity', magicroom: 'Magic Room', wonderroom: 'Wonder Room', mudsport: 'Mud Sport', watersport: 'Water Sport', seaoffire: 'Sea of fire', swamp: 'Swamp', rainbow: 'Rainbow' };
 // Moves whose held-item part does nothing here (items are parked for now). The rest of the move still works.
-const ITEM_FAILS = new Set(['Natural Gift', 'Poltergeist', 'Belch', 'Stuff Cheeks', 'Fling', 'Trick', 'Switcheroo', 'Recycle', 'Corrosive Gas', 'Teatime', 'Embargo', 'Magic Room']);
+const ITEM_FAILS = new Set();   // Nov 9 2026: every move with an item part now works through the held-item stand-in
+const ITEM_MOVES = new Set(['Natural Gift', 'Poltergeist', 'Belch', 'Stuff Cheeks', 'Fling', 'Trick', 'Switcheroo', 'Recycle', 'Corrosive Gas', 'Teatime', 'Embargo', 'Magic Room', 'Knock Off', 'Thief', 'Covet', 'Bug Bite', 'Pluck', 'Incinerate', 'Acrobatics']);
 const ITEM_NOTE = new Set(['Covet', 'Thief', 'Knock Off', 'Pluck', 'Bug Bite', 'Incinerate', 'Techno Blast', 'Multi-Attack', 'Judgment']);
 
 // ---- Per-Pokémon battle effects (confusion, Taunt, Substitute …): u.v. Cleared when it leaves the field or faints. ----
@@ -2421,7 +2469,7 @@ function tickTimers(b, actor) {
     const trainerOn = Object.values(b.units).some(x => x.side === t.tside && x.owner === t.owner && onField(b, x));
     const counts = setter && onField(b, setter) ? actor.id === t.setter : trainerOn ? (actor.side === t.tside && actor.owner === t.owner) : true;
     if (!counts) continue;
-    if (--t.left <= 0) { b.timers = b.timers.filter(x => x !== t); blog(b, `${TIMER_NAME[t.k] || t.k}${t.side ? ` (${t.side === 'w' ? 'wild' : 'player'} side)` : ''} ended.`); }
+    if (--t.left <= 0) { b.timers = b.timers.filter(x => x !== t); blog(b, `${TIMER_NAME[t.k] || t.k}${t.side ? ` (${t.side === 'w' ? 'wild' : 'player'} side)` : ''} ended.`); if (t.k === 'magicroom') for (const x of fieldUnits(b)) checkConsumables(b, x); }
   }
 }
 const timersText = b => (b.timers || []).map(t => `${TIMER_NAME[t.k] || t.k}${t.side ? ` (${t.side === 'w' ? 'wild' : 'players'})` : ''} · ${t.left} left`).join(' · ');
@@ -2576,7 +2624,8 @@ function moveBlockedWhy(b, u, name, ignorePP) {
   if (['Snore', 'Sleep Talk'].includes(name) && !asleep(b, u)) return 'only while asleep';
   if (['Fake Out', 'First Impression'].includes(name) && (v.turns || 0) > 1) return 'first turn out only';
   if (['Spit Up', 'Swallow'].includes(name) && !(v.stockpile > 0)) return 'nothing stockpiled';
-  if (name === 'Belch' || name === 'Stuff Cheeks') return 'needs a held Berry (no items here)';
+  if (name === 'Belch' && holds(u)) return 'needs its item lost or used up first';
+  if (['Stuff Cheeks', 'Fling', 'Natural Gift'].includes(name) && !holds(u)) return 'it has no item';
   if (name === 'Last Resort') { const others = (u.moves || []).filter(m => m !== 'Last Resort'); if (!others.length || others.some(m => !(v.used || []).includes(m))) return 'use its other moves first'; }
   return '';
 }
@@ -2634,7 +2683,7 @@ function endOfTurnEffects(b, u) {
   if (v.ingrain && u.hp < u.maxHp && !healBlocked(u)) blog(b, `${u.name}'s roots restore ${heal(u, u.maxHp / 16)} HP.`);
   if (v.leechSeed) {
     u.koBy = v.leechSeed; const by = src(v.leechSeed), d = hurt(b, u, u.maxHp / 8, 'Leech Seed'); delete u.koBy;
-    if (by && d && !by.fainted) { if (abil(b, u) === 'Liquid Ooze') hurt(b, by, d, `${u.name}'s Liquid Ooze`); else if (!healBlocked(by)) blog(b, `${by.name} drains ${heal(by, d)} HP.`); }
+    if (by && d && !by.fainted) { if (abil(b, u) === 'Liquid Ooze') hurtBy(b, by, d, `${u.name}'s Liquid Ooze`, u.id); else if (!healBlocked(by)) blog(b, `${by.name} drains ${heal(by, d)} HP.`); }
   }
   if (u.fainted) return;
   if (v.curse) { u.koBy = typeof v.curse === 'string' ? v.curse : null; hurt(b, u, u.maxHp / 4, 'the curse'); delete u.koBy; }
@@ -2650,16 +2699,19 @@ function endOfTurnEffects(b, u) {
   for (const side of ['p', 'w']) if (timerOn(b, 'seaoffire', side) && side === u.side && !u.types.includes('Fire')) hurt(b, u, u.maxHp / 8, 'the sea of fire');
   if (u.fainted) return;
   if (v.yawn && --v.yawn <= 0) { delete v.yawn; if (canSleepNow(b, u)) { blog(b, `${u.name} fell asleep from the yawn.`); giveStatus(b, u, 'slp', null, sleepTurnsFromD6(1 + randInt(6))); } }
-  for (const k of ['taunt', 'healBlock', 'throatChop', 'magnetRise', 'telekinesis', 'embargo', 'laserFocus']) if (v[k] > 0 && --v[k] === 0) { delete v[k]; if (k !== 'laserFocus') blog(b, `${u.name}'s ${{ taunt: 'Taunt', healBlock: 'Heal Block', throatChop: 'Throat Chop', magnetRise: 'Magnet Rise', telekinesis: 'Telekinesis', embargo: 'Embargo' }[k]} wore off.`); }
+  for (const k of ['taunt', 'healBlock', 'throatChop', 'magnetRise', 'telekinesis', 'laserFocus']) if (v[k] > 0 && --v[k] === 0) { delete v[k]; if (k !== 'laserFocus') blog(b, `${u.name}'s ${{ taunt: 'Taunt', healBlock: 'Heal Block', throatChop: 'Throat Chop', magnetRise: 'Magnet Rise', telekinesis: 'Telekinesis', embargo: 'Embargo' }[k]} wore off.`); }
   if (v.encore && --v.encore.left <= 0) { delete v.encore; blog(b, `${u.name}'s Encore ended.`); }
   if (v.disable && --v.disable.left <= 0) { blog(b, `${u.name}'s ${v.disable.move} is no longer disabled.`); delete v.disable; }
   if (v.uproar && --v.uproar <= 0) { delete v.uproar; blog(b, `${u.name} calmed down.`); }
-  if (v.perish != null) { if (v.perish <= 0) { blog(b, `${u.name}'s perish count hit 0!`); u.hp = 0; faint(b, u, null); return; } blog(b, `${u.name}'s perish count: ${v.perish}.`); v.perish--; }
-  // Wish lands at the end of the wisher's next turn, on whoever stands where it was made
+  if (v.perish != null) { if (v.perish <= 0) { blog(b, `${u.name}'s perish count hit 0!`); u.hp = 0; u.koBy = v.perishBy || null; faint(b, u, null); delete u.koBy; return; } blog(b, `${u.name}'s perish count: ${v.perish}.`); v.perish--; }
+  // Embargo counts the user's own turns
+  for (const x of Object.values(b.units)) if (x.v?.embargo?.by === u.id && --x.v.embargo.left <= 0) { delete x.v.embargo; if (onField(b, x)) { blog(b, `${x.name}'s Embargo ended.`); checkConsumables(b, x); } }
+  // Wish (Jack, Nov 9 2026): lands at the end of the wisher's next turn on the ally standing on the chosen hex; physical map: its trainer picks the ally
   for (const w of [...(b.wishes || [])]) if (w.by === u.id && --w.left <= 0) {
     b.wishes = b.wishes.filter(x => x !== w);
-    const tgt = fieldUnits(b).find(x => (b.noMap ? x.id === w.by : x.pos === w.hex) && x.side === w.side);
-    if (tgt && tgt.hp < tgt.maxHp && !healBlocked(tgt)) blog(b, `${w.name}'s wish came true: ${tgt.name} recovers ${heal(tgt, w.amt)} HP.`); else blog(b, `${w.name}'s wish came true, but it had no effect.`);
+    if (b.noMap) { addChoice(b, { id: u.id, kind: 'wish', amt: w.amt, side: w.side, owner: w.owner, wisher: w.name }); blog(b, `${w.name}'s wish comes true — its trainer picks which ally heals.`); continue; }
+    const tgt = fieldUnits(b).find(x => x.pos === w.hex && x.side === w.side);
+    if (tgt && tgt.hp < tgt.maxHp && !healBlocked(tgt)) blog(b, `${w.name}'s wish came true: ${tgt.name} recovers ${heal(tgt, w.amt)} HP.`); else blog(b, `${w.name}'s wish came true, but ${tgt ? `${tgt.name} didn't need it` : 'no ally was on that hex'}.`);
   }
   if (v.helped) delete v.helped;
 }
@@ -2667,7 +2719,7 @@ const canSleepNow = (b, u) => canGetStatus(u, 'slp', null, b, null) && !fieldUni
 
 // ---- Leaving the field / fainting: what it takes with it ----
 // Baton Pass hands these to the Pokémon coming in.
-const BATON_KEYS = ['confused', 'focusEnergy', 'ingrain', 'aquaRing', 'curse', 'leechSeed', 'perish', 'magnetRise', 'sub', 'subHp', 'powerTrick', 'gastroAcid', 'laserFocus', 'healBlock', 'embargo', 'telekinesis', 'lockOn'];
+const BATON_KEYS = ['confused', 'focusEnergy', 'ingrain', 'aquaRing', 'curse', 'leechSeed', 'perish', 'perishBy', 'magnetRise', 'sub', 'subHp', 'powerTrick', 'gastroAcid', 'laserFocus', 'healBlock', 'embargo', 'telekinesis', 'lockOn'];
 // Power Trick, Speed Swap, Power Split, Guard Split change the real stats until it leaves the field: keep the originals
 const keepStats = u => { const v = vol(u); if (!v.statsBefore) v.statsBefore = { ...u.stats }; };
 function dropVolatiles(b, u) {
@@ -2748,7 +2800,10 @@ function powerFor(b, u, t, base) {
     case 'Smelling Salts': return t.status === 'par' ? P * 2 : P;
     case 'Assurance': return sinceU.some(e => e.k === 'hit' && e.to === t.id && e.dmg > 0) ? P * 2 : P;
     case 'Brine': return t.hp * 2 <= t.maxHp ? P * 2 : P;
-    case 'Acrobatics': return P * 2;   // no held items here, so it always counts as "no item"
+    case 'Acrobatics': return holds(u) ? P : P * 2;   // double once its item is gone (Nov 9 2026)
+    case 'Knock Off': return holds(t) ? Math.floor(P * 1.5) : P;
+    case 'Fling': return 30;
+    case 'Natural Gift': return 80;
     case 'Payback': return actedSince(b, u, t) ? P * 2 : P;
     case 'Bolt Beak': case 'Fishious Rend': return actedSince(b, u, t) ? P : P * 2;
     case 'Stomping Tantrum': case 'Temper Flare': return u.lastFailed ? P * 2 : P;
@@ -2790,6 +2845,7 @@ function typeFor(b, u, base) {
   switch (base.name) {
     case 'Hidden Power': return hiddenPowerType(u);
     case 'Revelation Dance': return u.types[0];
+    case 'Natural Gift': return u.types[0];
     case 'Ivy Cudgel': return /Wellspring/.test(n) ? 'Water' : /Hearthflame/.test(n) ? 'Fire' : /Cornerstone/.test(n) ? 'Rock' : 'Grass';
     case 'Raging Bull': return /Combat/.test(n) ? 'Fighting' : /Blaze/.test(n) ? 'Fire' : /Aqua/.test(n) ? 'Water' : 'Normal';
     case 'Aura Wheel': return /Hangry/.test(n) ? 'Dark' : 'Electric';
@@ -2828,7 +2884,7 @@ async function confuse(env, t, src, why) {
   if (src && src.side !== t.side && sideHas(b, t.side, 'safeguard') && abil(b, src) !== 'Infiltrator') { blog(b, `Safeguard protects ${t.name} from confusion.`); return false; }
   if (grounded(b, t) && terrainNow(b) === 'misty') { blog(b, `Misty Terrain keeps ${t.name} from being confused.`); return false; }
   const r = await env.roll(`${t.name} becomes confused: D4 + 1 turns`, [4]);
-  v.confused = { left: r.total + 1 }; blog(b, `${t.name} became confused${why ? ` (${why})` : ''} — ${r.total + 1} turns.`);
+  v.confused = { left: r.total + 1, by: src?.id || null }; blog(b, `${t.name} became confused${why ? ` (${why})` : ''} — ${r.total + 1} turns.`);
   return true;
 }
 // Flinch (Jack's rule): the target's meter drops to 0 right away; if it was already at 0, it loses its next turn.
@@ -2840,6 +2896,7 @@ function flinch(b, t) {
 }
 function infatuate(b, t, src) {
   const v = vol(t); if (v.love || t.fainted) return false;
+  if (!opposite(t, src)) { blog(b, `${t.name} isn't affected (${t.gender === 'N' || src?.gender === 'N' ? 'genderless' : 'same gender'}).`); return false; }
   if (['Oblivious'].includes(defAb(b, src, t)) || allies(b, t).concat(t).some(x => abil(b, x) === 'Aroma Veil')) { blog(b, `${t.name} isn't affected.`); return false; }
   v.love = src.id; blog(b, `${t.name} fell in love with ${src.name}!`); return true;
 }
@@ -2934,7 +2991,7 @@ async function runMove(env, u, base, targetIds, o = {}) {
   }
   if (notAuto && !env.auto && !o.called && !confirm(`${name} isn't automated (${auto.why || 'custom rule'}).\n\nRoll accuracy and damage with its listed power, then apply the rest by hand?`)) return 'stop';
   blog(b, `${u.name} used ${name}!${o.called ? ` (called by ${o.called})` : ''}`); u.lastCat = base.category;
-  b.curMove = { by: u.id, name };
+  b.curMove = { by: u.id, name, targets: [...(targetIds || [])] };
   // PP: paid once per use (not by called, bounced, snatched or Dancer moves, or the 2nd turn of a charging or locked-in move). Pressure: +1 per foe it aims at.
   const contin = v.charging?.move === name || (v.locked?.move === name && name !== 'Bide') || (name === 'Bide' && v.bide);
   if (!o.called && !o.bounced && !o.snatched && !o.dancer && !contin && name !== 'Struggle') {
@@ -3021,6 +3078,8 @@ async function runMove(env, u, base, targetIds, o = {}) {
   if (name === 'Destiny Bond' && v.lastMove === 'Destiny Bond') fail = 'it can\'t be used twice in a row';
   if (ITEM_FAILS.has(name) && !['Magic Room', 'Embargo'].includes(name)) fail = 'no held items in this game';
   if (name === 'Steel Roller' && !terrainNow(b)) fail = 'there is no terrain';
+  if (name === 'Poltergeist' && T0 && !holds(T0)) fail = `${T0.name} has no item`;
+  if (name === 'Recycle' && holds(u)) fail = `${u.name} still holds its item`;
   if (name === 'Revival Blessing' && !Object.values(b.units).some(x => x.side === u.side && x.owner === u.owner && x.fainted)) fail = 'no fainted Pokémon to revive';
   if (name === 'Teleport' && !benchOf(b, u).length && b.noMap) fail = 'nowhere to go';
   if (fail) { blog(b, `But ${fail}.`); if (PROTECT_LIKE.has(name)) v.protectChain = 0; return done(false); }
@@ -3103,7 +3162,7 @@ async function runMove(env, u, base, targetIds, o = {}) {
         else {
           blog(b, `${t.name} protected itself!`);
           if (contact) {
-            if (kind === 'spiky') hurt(b, u, u.maxHp / 8, `${t.name}'s Spiky Shield`);
+            if (kind === 'spiky') hurtBy(b, u, u.maxHp / 8, `${t.name}'s Spiky Shield`, t.id);
             if (kind === 'bunker' && canGetStatus(u, 'psn', null, b, t)) giveStatus(b, u, 'psn', t);
             if (kind === 'bulwark' && canGetStatus(u, 'brn', null, b, t)) giveStatus(b, u, 'brn', t);
             if (kind === 'kings') blog(b, `${u.name}: ${applyStages(u, { atk: -1 }, b, t)}.`);
@@ -3124,6 +3183,7 @@ async function runMove(env, u, base, targetIds, o = {}) {
       const blockedMsg = ignoreAbilities ? null : abilityBlocks(b, u, t, mvNow0);
       if (blockedMsg) { blog(b, blockedMsg + '.'); if (['High Jump Kick', 'Axe Kick', 'Supercell Slam'].includes(name)) crash(b, u); continue; }
       if (base.category === 'Status' && name === 'Thunder Wave' && effOf('Electric', t.types) === 0) { blog(b, `It doesn't affect ${t.name}.`); continue; }
+      if (['Attract', 'Captivate'].includes(name) && !opposite(u, t)) { blog(b, `It doesn't affect ${t.name} (${t.gender === 'N' || u.gender === 'N' ? 'genderless' : 'same gender'}).`); continue; }
       // Substitute blocks status moves from others
       if (t.v?.sub && base.category === 'Status' && !bypassesSub(b, u, base) && !['Self'].includes(base.target)) { blog(b, `${t.name}'s substitute blocked ${name}.`); continue; }
       // One-hit KO moves
@@ -3162,7 +3222,7 @@ async function runMove(env, u, base, targetIds, o = {}) {
     if (fx.drain && dealtTotal) {
       const amt = Math.max(1, Math.floor(dealtTotal * fx.drain / 100));
       const ooze = targets.some(t => defAb(b, u, t) === 'Liquid Ooze');
-      if (ooze) hurt(b, u, amt, 'Liquid Ooze'); else if (healBlocked(u)) blog(b, `${u.name} can't heal (Heal Block).`); else blog(b, `${u.name} drained ${heal(u, amt)} HP.`);
+      if (ooze) hurtBy(b, u, amt, 'Liquid Ooze', targets.find(t => defAb(b, u, t) === 'Liquid Ooze')?.id); else if (healBlocked(u)) blog(b, `${u.name} can't heal (Heal Block).`); else blog(b, `${u.name} drained ${heal(u, amt)} HP.`);
     }
     if (fx.heal && name !== 'Roost') blog(b, healBlocked(u) ? `${u.name} can't heal (Heal Block).` : `${u.name} recovered ${heal(u, u.maxHp * fx.heal / 100)} HP.`);
     if (fx.recoil && dealtTotal && !['Rock Head', 'Magic Guard'].includes(aa) && !u.fainted) hurt(b, u, dealtTotal * fx.recoil / 100, 'recoil', null);
@@ -3215,7 +3275,6 @@ async function dealDamage(env, u, t, base, { spread, o, sheer }) {
   const b = env.b, mis = env.mis, aa = abil(b, u), fx = base.fx || {}, name = base.name, lines = env.lines, da0 = defAb(b, u, t);
   const tp = typeFor(b, u, base) || moveFor(b, u, base).type;
   const mvT = { ...base, type: tp };
-  ensureRival(b, u, t);   // Rivalry's coin flip for this foe (once per battle)
   const formHit = trueName(t);   // for Gulp Missile
   // Brick Break, Psychic Fangs and Raging Bull smash screens on the target's side first
   if (['Brick Break', 'Psychic Fangs', 'Raging Bull'].includes(name) && effAgainst(b, u, t, mvT) !== 0) for (const k of ['reflect', 'lightscreen', 'auroraveil']) if (timerOn(b, k, t.side)) { removeTimer(b, k, t.side); blog(b, `${name} shattered ${TIMER_NAME[k]}!`); }
@@ -3317,7 +3376,7 @@ async function dealDamage(env, u, t, base, { spread, o, sheer }) {
   if (dealt > 0 && !u.fainted) {
     if (da === 'Cursed Body' && !u.v?.disable && !aromaVeiled(b, u) && await chanceRoll(env, 30, `${t.name}'s Cursed Body`)) { vol(u).disable = { move: name, left: 4 }; blog(b, `${t.name}'s Cursed Body disabled ${u.name}'s ${name}!`); }
     if (da === 'Cute Charm' && makesContact(b, u, base) && await chanceRoll(env, 30, `${t.name}'s Cute Charm`)) infatuate(b, u, t);
-    if (da === 'Perish Body' && makesContact(b, u, base)) { for (const x of [u, t]) if (x.v?.perish == null && !x.fainted && abil(b, x) !== 'Soundproof') vol(x).perish = 3; blog(b, `${t.name}'s Perish Body: both will faint in 3 turns!`); }
+    if (da === 'Perish Body' && makesContact(b, u, base)) { for (const x of [u, t]) if (x.v?.perish == null && !x.fainted && abil(b, x) !== 'Soundproof') { vol(x).perish = 3; vol(x).perishBy = t.id; } blog(b, `${t.name}'s Perish Body: both will faint in 3 turns!`); }
     if (da === 'Toxic Debris' && x0cat(b, u, t, base) === 'Physical' && !t.fainted) toxicDebris(b, mis, t, u);
     if (da === 'Pickpocket' && makesContact(b, u, base) && u.side !== t.side && !t.fainted) stealBoost(b, t, u, 'Pickpocket');
     gulpRetaliate(b, t, u, formHit);
@@ -3393,6 +3452,23 @@ async function targetEffect(env, u, t, base, { dealt }) {
   if (subbed && (NOT_ON_SUB.has(name) || BINDING.has(name) || LOCKING.has(name))) return;
   const hit = base.category === 'Status' || dealt > 0;
   const veiled = foe && aromaVeiled(b, t);
+  // Held-item stand-in moves (Jack, Nov 9 2026)
+  if (!subbed && hit && t.id !== u.id) {
+    if (name === 'Knock Off') loseItem(b, t, `${u.name} knocked it off`);
+    if (['Thief', 'Covet'].includes(name) && !holds(u) && holds(t)) { loseItem(b, t, `${u.name} stole it`); u.item = true; blog(b, `${u.name} holds an item again.`); }
+    if (['Bug Bite', 'Pluck'].includes(name)) eatFoes(b, u, t);
+    if (name === 'Incinerate' && foe) loseItem(b, t, 'it burned up');
+    if (name === 'Corrosive Gas') loseItem(b, t, 'the gas corroded it');
+    if (['Trick', 'Switcheroo'].includes(name)) {
+      if (holds(u) !== holds(t)) { const from = holds(u) ? u : t, to = from === u ? t : u; loseItem(b, from, `it went to ${to.name}`); to.item = true; blog(b, `${to.name} holds an item now.`); }
+      else if (holds(u)) {
+        const ku = ownBerry(b, u), kt = ownBerry(b, t); let did = false;
+        if (ku && onceOf(u).used[ku]) { onceOf(u).used[ku] = false; did = true; blog(b, `${u.name}'s ${KIND_LABEL[ku]} is ready again.`); }
+        if (kt && !onceOf(t).used[kt]) { onceOf(t).used[kt] = true; did = true; blog(b, `${t.name}'s ${KIND_LABEL[kt]} is used up.`); }
+        if (!did) blog(b, `${u.name} and ${t.name} swapped items — nothing changed.`);
+      } else blog(b, 'Neither of them holds an item, so there was nothing to swap.');
+    }
+  }
   const veilMsg = () => blog(b, `Aroma Veil protects ${t.name}.`);
   if (BINDING.has(name) && hit && !tv.bound && !t.fainted) { const r = await env.roll(`${name}: how long (D4: 1–2 = 4 turns, 3–4 = 5)`, [4]); tv.bound = { by: u.id, move: name, left: r.total <= 2 ? 4 : 5 }; blog(b, `${t.name} is trapped by ${name} for ${tv.bound.left} turns — it can move only 1 hex and can't switch.`); return; }
   if (LOCKING.has(name) && hit) {
@@ -3469,7 +3545,7 @@ async function targetEffect(env, u, t, base, { dealt }) {
     case 'Conversion 2': { const lm = tv.lastMove && getMove(tv.lastMove); if (!lm) { blog(b, 'But it failed.'); break; } const res = Object.keys(TYPE_CHART).filter(tp => (TYPE_CHART[lm.type]?.[tp] ?? 1) < 1 && !u.types.includes(tp)); if (!res.length) { blog(b, 'But it failed.'); break; } u.types = [res[randInt(res.length)]]; blog(b, `${u.name} became ${u.types[0]} type.`); break; }
     case 'Mind Reader': case 'Lock-On': uv.lockOn = { target: t.id, left: 1 }; blog(b, `${u.name} took aim at ${t.name} — its next move can't miss.`); break;
     case 'Acupressure': { const ks = ['atk', 'def', 'spa', 'spd', 'spe', 'acc', 'eva'].filter(k => (t.stages[k] || 0) < 6); if (!ks.length) { blog(b, 'But it failed.'); break; } const k = ks[randInt(ks.length)]; blog(b, `${t.name}: ${applyStages(t, { [k]: 2 }, b, u)}.`); break; }
-    case 'Defog': { const n = clearTilesNear(b, u, 3); for (const k of ['reflect', 'lightscreen', 'auroraveil', 'safeguard', 'mist']) for (const sd of ['p', 'w']) if (timerOn(b, k, sd)) { removeTimer(b, k, sd); blog(b, `${TIMER_NAME[k]} was blown away.`); } if (b.terrain) clearTerrain(b); if (n) blog(b, `Defog cleared ${n} hazard tile${n > 1 ? 's' : ''} within 3 hexes.`); break; }
+    case 'Defog': { const n = clearTilesNear(b, u, 3); if (!t.fainted && t.id !== u.id) blog(b, `${t.name}: ${applyStages(t, { eva: -1 }, b, u)}.`); for (const k of ['reflect', 'lightscreen', 'auroraveil', 'safeguard', 'mist']) for (const sd of ['p', 'w']) if (timerOn(b, k, sd)) { removeTimer(b, k, sd); blog(b, `${TIMER_NAME[k]} was blown away.`); } if (b.terrain) clearTerrain(b); if (n) blog(b, `Defog cleared ${n} hazard tile${n > 1 ? 's' : ''} within 3 hexes.`); break; }
     case 'Roar': case 'Whirlwind': case 'Dragon Tail': case 'Circle Throw': if (hit || base.category === 'Status') await forceOut(env, u, t, base); break;
     case 'Instruct': {
       const lm = tv.lastMove;
@@ -3501,21 +3577,34 @@ async function selfOrFieldMove(env, u, base, targetIds) {
   if (FIELD_EFFECTS[name]) {
     const k = FIELD_EFFECTS[name];
     if (name === 'Trick Room' && timerOn(b, k)) { removeTimer(b, k); blog(b, 'The twisted dimensions returned to normal.'); return 'done'; }
+    if (name === 'Magic Room' && timerOn(b, k)) { removeTimer(b, k); blog(b, 'Magic Room ended.'); for (const x of fieldUnits(b)) checkConsumables(b, x); return 'done'; }
     if (timerOn(b, k)) { blog(b, `But ${name} is already active.`); return 'fail'; }
     addTimer(b, k, u, 5);
-    blog(b, { trickroom: 'Trick Room twisted the dimensions — the slowest Pokémon now get the fastest turn order and move dice', gravity: 'Gravity intensified — everything is grounded and accuracy rises', magicroom: 'Magic Room has no effect — there are no held items in this game', wonderroom: 'Wonder Room swaps everyone\'s Defense and Sp. Def', mudsport: 'Electric moves are weakened', watersport: 'Fire moves are weakened' }[k] + ` (5 of ${u.name}'s turns).`);
+    blog(b, { trickroom: 'Trick Room twisted the dimensions — the slowest Pokémon now get the fastest turn order and move dice', gravity: 'Gravity intensified — everything is grounded and accuracy rises', magicroom: 'Magic Room: no one on the field can use their Berry stand-ins (5 turns)', wonderroom: 'Wonder Room swaps everyone\'s Defense and Sp. Def', mudsport: 'Electric moves are weakened', watersport: 'Fire moves are weakened' }[k] + ` (5 of ${u.name}'s turns).`);
     if (k === 'gravity') for (const x of fieldUnits(b)) { if (x.v?.charging && ['Fly', 'Bounce'].includes(x.v.charging.move)) { delete x.v.charging; blog(b, `${x.name} fell from the sky!`); } delete x.v?.magnetRise; delete x.v?.telekinesis; }
     return 'done';
   }
   if (HAZARD_MOVES[name] && base.category === 'Status') return startTiles(env, u, HAZARD_MOVES[name]) ? 'done' : 'done';
   switch (name) {
     case 'Haze': for (const x of fieldUnits(b)) { x.stages = keepBoosts(b, x, u, Object.fromEntries(STAGE_KEYS.map(k => [k, 0]))); if (stickyHeld(b, x, u)) blog(b, `${x.name}'s Sticky Hold keeps its boosts.`); } blog(b, 'All stat changes were removed.'); return 'done';
-    case 'Perish Song': { let n = 0; for (const x of fieldUnits(b)) if (x.v?.perish == null && abil(b, x) !== 'Soundproof') { vol(x).perish = 3; n++; } blog(b, n ? 'Everyone who heard the song will faint in 3 turns!' : 'But it failed.'); return 'done'; }
+    case 'Perish Song': { let n = 0; for (const x of fieldUnits(b)) if (x.v?.perish == null && abil(b, x) !== 'Soundproof') { vol(x).perish = 3; vol(x).perishBy = u.id; n++; } blog(b, n ? 'Everyone who heard the song will faint in 3 turns!' : 'But it failed.'); return 'done'; }
     case 'Fairy Lock': v.fairyLock = true; blog(b, `No one can switch out until ${u.name}'s next turn.`); return 'done';
     case 'Court Change': { for (const t of b.timers || []) if (t.side) t.side = t.side === 'p' ? 'w' : 'p'; for (const h of b.hazards || []) h.side = h.side === 'p' ? 'w' : 'p'; blog(b, 'The two sides swapped their effects and hazard tiles.'); return 'done'; }
     case 'Rototiller': case 'Flower Shield': { const xs = fieldUnits(b).filter(x => x.types.includes('Grass') && (name === 'Flower Shield' || grounded(b, x))); if (!xs.length) { blog(b, 'But it failed.'); return 'fail'; } for (const x of xs) blog(b, `${x.name}: ${applyStages(x, name === 'Rototiller' ? { atk: 1, spa: 1 } : { def: 1 }, b, u)}.`); return 'done'; }
     case 'Gear Up': case 'Magnetic Flux': { const xs = [u, ...allies(b, u)].filter(x => ['Plus', 'Minus'].includes(abil(b, x))); if (!xs.length) { blog(b, 'But it failed.'); return 'fail'; } for (const x of xs) blog(b, `${x.name}: ${applyStages(x, name === 'Gear Up' ? { atk: 1, spa: 1 } : { def: 1, spd: 1 }, b, u)}.`); return 'done'; }
-    case 'Wish': b.wishes = [...(b.wishes || []).filter(w => w.by !== u.id), { by: u.id, name: u.name, hex: u.pos, side, amt: u.maxHp / 2, left: 2 }]; blog(b, `${u.name} made a wish — it comes true at the end of its next turn.`); return 'done';
+    case 'Wish': {   // Jack, Nov 9 2026: the user picks its own hex or one next to it (range 0–1)
+      let hex = u.pos;
+      if (!b.noMap && u.pos && u.pos !== 'table') {
+        const [q, r] = u.pos.split(',').map(Number), cells = new Set(mis?.cells || b.grid?.cells || []), bl = new Set(mis?.blocked || b.grid?.blocked || []);
+        const at = h => fieldUnits(b).find(x => x.pos === h);
+        const opts = [{ key: u.pos, label: `Its own hex (${u.name})` }, ...NEIGHBORS.map(([dq, dr], i) => [(q + dq) + ',' + (r + dr), i]).filter(([h]) => cells.has(h) && !bl.has(h))
+          .map(([h, i]) => { const x = at(h); return { key: h, label: `${DIR_ARROW[i]} ${x ? (x.side === side ? `${x.name}'s hex` : `hex with ${x.name} (foe)`) : 'empty hex'}` }; })];
+        const hurtMost = [u, ...allies(b, u)].filter(x => opts.some(o => o.key === x.pos)).sort((p, q2) => p.hp / p.maxHp - q2.hp / q2.maxHp)[0];
+        hex = await askChoice({ title: `Wish: ${u.name}`, text: 'Which hex? At the end of its next turn, the ally standing there heals ½ of its max HP.', options: opts, auto: env.auto ? (hurtMost?.pos || u.pos) : null }) || u.pos;
+      }
+      b.wishes = [...(b.wishes || []).filter(w => w.by !== u.id), { by: u.id, name: u.name, hex, side, owner: u.owner, amt: u.maxHp / 2, left: 2 }];
+      blog(b, `${u.name} made a wish — it comes true at the end of its next turn${hex && hex !== u.pos ? ' on the hex next to it' : ''}.`); return 'done';
+    }
     case 'Future Sight': case 'Doom Desire': {
       const t = b.units[targetIds?.[0]];
       if (!t || (b.future || []).some(f => f.target === t.id)) { blog(b, 'But it failed.'); return 'fail'; }
@@ -3548,6 +3637,9 @@ async function selfOrFieldMove(env, u, base, targetIds) {
     case 'Take Heart': if (u.status) { u.status = null; blog(b, `${u.name} cured its status.`); } blog(b, `${u.name}: ${applyStages(u, { spa: 1, spd: 1 }, b, u)}.`); return 'done';
     case 'Conversion': { const tp = getMove(u.moves?.[0])?.type; if (!tp || u.types.join() === tp) { blog(b, 'But it failed.'); return 'fail'; } u.types = [tp]; blog(b, `${u.name} became ${tp} type.`); return 'done'; }
     case 'Camouflage': { const tp = { electric: 'Electric', grassy: 'Grass', misty: 'Fairy', psychic: 'Psychic' }[terrainNow(b)] || 'Normal'; u.types = [tp]; blog(b, `${u.name} became ${tp} type.`); return 'done'; }
+    case 'Recycle': { u.item = true; const k = ownBerry(b, u); if (k) onceOf(u).used[k] = false; blog(b, `${u.name} found its item again${k ? ` — its ${KIND_LABEL[k]} is ready` : ''}.`); checkConsumables(b, u); return 'done'; }
+    case 'Stuff Cheeks': { eatNow(b, u); blog(b, `${u.name}: ${applyStages(u, { def: 2 }, b, u)}.`); return 'done'; }
+    case 'Teatime': { let n = 0; for (const x of fieldUnits(b)) if (eatNow(b, x)) n++; if (!n) blog(b, 'No one had an item to eat.'); return 'done'; }
     case 'Tidy Up': { for (const x of fieldUnits(b)) if (x.v?.sub) { delete x.v.sub; delete x.v.subHp; } const n = clearTilesNear(b, u, 3); blog(b, `${u.name} tidied up${n ? ` (${n} hazard tile${n > 1 ? 's' : ''} cleared within 3 hexes)` : ''} and cleared every substitute: ${applyStages(u, { atk: 1, spe: 1 }, b, u)}.`); return 'done'; }
     case 'Jungle Healing': case 'Lunar Blessing': for (const x of [u, ...allies(b, u)]) { const h = healBlocked(x) ? 0 : heal(x, x.maxHp / 4); if (x.status) x.status = null; blog(b, `${x.name} recovers ${h} HP and is cured.`); } return 'done';
     case 'Aromatherapy': case 'Heal Bell': for (const x of Object.values(b.units).filter(x => x.side === u.side && x.owner === u.owner && !x.fainted)) if (x.status) { x.status = null; x.slp = 0; blog(b, `${x.name} was cured.`); } blog(b, `${name} cured ${u.name}'s whole party.`); return 'done';
@@ -3560,7 +3652,7 @@ async function selfOrFieldMove(env, u, base, targetIds) {
     case 'Teleport': await selfSwitch(env, u, null, base); return 'done';
     case 'Baton Pass': await selfSwitch(env, u, null, base, 'baton'); return 'done';
     case 'Splash': blog(b, 'But nothing happened!'); return 'done';
-    case 'Magic Room': case 'Embargo': return 'done';
+    case 'Embargo': { const t = b.units[targetIds?.[0]]; if (!t || t.fainted || t.v?.embargo) { blog(b, 'But it failed.'); return 'fail'; } vol(t).embargo = { by: u.id, left: 5 }; blog(b, `${t.name} can't use its Berry stand-in for 5 of ${u.name}'s turns (Embargo).`); return 'done'; }
     case 'Curse': {
       if (!u.types.includes('Ghost')) { blog(b, `${u.name}: ${applyStages(u, { spe: -1, atk: 1, def: 1 }, b, u)}.`); return 'done'; }
       const t = b.units[targetIds?.[0]] || foes(b, u).sort((p, q) => (u.pos && p.pos && q.pos && u.pos !== 'table' ? hexDistance(u.pos, p.pos) - hexDistance(u.pos, q.pos) : 0))[0];
@@ -3609,6 +3701,8 @@ async function bide(env, u, base) {
 // ---- After the move: locks, recharge, self-switch, tiles from attacks, Instruct, Dancer ----
 async function afterMove(env, u, base, r) {
   const b = env.b, name = base.name, v = vol(u);
+  if (name === 'Fling') loseItem(b, u, 'it was flung');
+  if (name === 'Natural Gift' && holds(u)) { const k = ownBerry(b, u); if (k) onceOf(u).used[k] = true; blog(b, `${u.name} used up its item${k && !u.fainted ? ` (and its ${KIND_LABEL[k]})` : ''} for Natural Gift.`); itemGone(b, u); }
   if (u.fainted) return;
   if (['Hyper Beam', 'Giga Impact', 'Blast Burn', 'Frenzy Plant', 'Hydro Cannon', 'Meteor Assault', 'Prismatic Laser', 'Roar of Time', 'Rock Wrecker'].includes(name) && r.anyHit) { v.recharge = true; blog(b, `${u.name} must recharge — it skips its next turn.`); }
   if (LOCK_MOVES.has(name)) {
@@ -3655,7 +3749,8 @@ function redirectFor(b, mis, u, mv) {
   if (!mv || mv.name === 'Snipe Shot' || ['Stalwart', 'Propeller Tail'].includes(abil(b, u))) return null;
   const sh = shapeOf(mv), single = (sh.kind === 'range' && (sh.count || 1) === 1) || (sh.kind === 'line' && sh.n === 1);
   if (!single) return null;
-  const cands = fieldUnits(b).filter(x => x.side !== u.side && (x.v?.followMe || x.v?.spotlight) && !(x.v?.followMe === 'Rage Powder' && (u.types.includes('Grass') || abil(b, u) === 'Overcoat')));
+  const mt = typeFor(b, u, mv) || mv.type, rod = x => (mt === 'Electric' && abil(b, x) === 'Lightning Rod') || (mt === 'Water' && abil(b, x) === 'Storm Drain');   // Jack, Nov 9 2026: they draw those moves like Follow Me
+  const cands = fieldUnits(b).filter(x => x.side !== u.side && ((x.v?.followMe || x.v?.spotlight) && !(x.v?.followMe === 'Rage Powder' && (u.types.includes('Grass') || abil(b, u) === 'Overcoat')) || (mv.category !== 'Status' && rod(x))));
   if (!cands.length) return null;
   if (b.noMap || !u.pos || u.pos === 'table') return cands[0];
   const t = b.turn?.id === u.id ? b.turn : null, from = t?.from || u.pos, hexes = new Set([u.pos, from]);
@@ -3718,7 +3813,7 @@ function volChips(b, u) {
   if (u.feudPair && !u.fainted) { const left = FEUD.final - (u.feudLevel ?? FEUD.final);
     add(`${u.feud ? `Feuding with ${b.units[u.feud]?.name || 'its rival'} · ` : ''}+${u.feudLevel ?? FEUD.final} (${left > 0 ? `${left} more KO${left > 1 ? 's' : ''} to go` : 'can be caught'})`, 'Only attacks its rival. Every KO before +6 brings it back stronger; at +6 a trainer KO catches it.'); }
   if (u.feudShield && feudActive(b)) add('Untouchable', 'The trainers can\'t affect it until Zangoose and Seviper are both down');
-  if (v.grudge) add('Grudge', 'Until its next turn'); if (v.meFirst) add('Me First ready', 'The first foe to attack it gets hit first by its own move at 1.5×'); if (v.unburden) add('Unburden', 'Speed ×2 until it switches out'); if (v.hosting) add('Commander', `${b.units[v.hosting]?.name || 'Tatsugiri'} is inside: +2 all stats, can't switch`);
+  if (v.grudge) add('Grudge', 'Until its next turn'); if (v.meFirst) add('Me First ready', 'The first foe to attack it gets hit first by its own move at 1.5×'); if (u.item === false) add('No item', 'Its item is gone (Acrobatics doubles; Belch can be used; Recycle brings it back)'); if (v.unburden) add('Unburden', 'Speed ×2 until it switches out'); if (v.hosting) add('Commander', `${b.units[v.hosting]?.name || 'Tatsugiri'} is inside: +2 all stats, can't switch`);
   if (u.inside) add(`Inside ${b.units[u.inside]?.name || 'Dondozo'}`, 'Commander: can\'t be targeted and skips its turns');
   const seen = u.side !== 'w' || b.seenAb?.[u.id];   // don't give a hidden wild ability away
   if (u.typePick && seen) add(`${u.typePick} type`, u.ability === 'Multitype' ? 'Multitype pick' : 'RKS System pick'); if (u.harvestMode && seen) add(`Harvest: ${u.harvestMode === 'hp' ? 'HP' : 'Status'}`);
@@ -3827,7 +3922,9 @@ function resolveChoice(b, i, key) {
   const c = (b.choices || [])[i]; if (!c) return;
   b.choices = b.choices.filter((_, j) => j !== i);
   const u = b.units[c.id];
+  if (c.kind === 'ko') { const cr = b.units[key]; if (u && cr) { creditKO(b, u, cr); blog(b, `${cr.name} gets the KO for ${u.name} (re-roll).`); } return; }
   if (c.kind === 'catch') { const cr = b.units[key]; if (u && cr && !(b.taken || []).includes(u.final)) awardCatch(b, u, cr, true); return; }
+  if (c.kind === 'wish') { const x = b.units[key]; if (x && onField(b, x) && x.hp < x.maxHp && !healBlocked(x)) blog(b, `${c.wisher}'s wish came true: ${x.name} recovers ${heal(x, c.amt)} HP.`); else if (x) blog(b, `${c.wisher}'s wish came true, but ${x.name} didn't need it.`); return; }
   if (!u || u.fainted) return;
   if (c.kind === 'glut') {
     if (key === 'spe') blog(b, `${u.name}'s Gluttony: ${applyStages(u, { spe: 1 }, b, u)}.`);
@@ -3836,10 +3933,11 @@ function resolveChoice(b, i, key) {
   if (c.kind === 'debris') debrisNearest(b, { cells: b.grid?.cells || [], blocked: b.grid?.blocked || [] }, u, c.near, c.left);
   if (c.kind === 'imposter') { const t = b.units[key]; if (t && onField(b, t)) doTransform(b, u, t, 'Imposter'); }
 }
-const CHOICE_TEXT = { catch: 'No trainer knocked it out. Which Pokémon gets the catch and the KO?', glut: 'Gluttony: heal 33% of its HP, or Speed +1?', imposter: 'Imposter: which foe does it copy?', debris: 'Toxic Debris: tap open hexes on the map for the Toxic Spikes tiles' };
+const CHOICE_TEXT = { wish: 'Wish comes true: which ally heals?', ko: 'No trainer knocked it out, and it can\'t be caught. Which Pokémon gets the KO (re-roll)?', catch: 'No trainer knocked it out. Which Pokémon gets the catch and the KO?', glut: 'Gluttony: heal 33% of its HP, or Speed +1?', imposter: 'Imposter: which foe does it copy?', debris: 'Toxic Debris: tap open hexes on the map for the Toxic Spikes tiles' };
 function choiceOptions(b, c) {
   if (c.kind === 'glut') return [{ key: 'heal', label: 'Heal 33%' }, { key: 'spe', label: 'Speed +1' }];
-  if (c.kind === 'catch') return Object.values(b.units).filter(x => x.side === 'p').map(x => ({ key: x.id, label: `${x.name} (${b.names?.[x.owner] || 'player'})` }));
+  if (c.kind === 'wish') return fieldUnits(b).filter(x => x.side === c.side && x.owner === c.owner).map(x => ({ key: x.id, label: `${x.name} (${x.hp}/${x.maxHp})` }));
+  if (c.kind === 'catch' || c.kind === 'ko') return Object.values(b.units).filter(x => x.side === 'p').map(x => ({ key: x.id, label: `${x.name} (${b.names?.[x.owner] || 'player'})` }));
   if (c.kind === 'debris') return [{ key: 'auto', label: `Place the ${c.left} nearest the attacker` }];
   if (c.kind === 'imposter') return (c.opts || []).map(id => b.units[id]).filter(t => t && onField(b, t)).map(t => ({ key: t.id, label: t.name }));
   return [];
@@ -3847,11 +3945,49 @@ function choiceOptions(b, c) {
 
 // ---- Once-per-battle "Berry stand-ins" and friends ----
 // Each Pokémon's own one comes from its ability; Pickup can store one more it picked up; Symbiosis can recharge an ally's once.
-const KIND_OF = { 'Cheek Pouch': 'cheek', 'Cud Chew': 'cud', Gluttony: 'glut', Klutz: 'klutz', 'Power Construct': 'power', Ripen: 'ripen', Unburden: 'unburden' };
+const KIND_OF = { 'Cheek Pouch': 'cheek', 'Cud Chew': 'cud', Gluttony: 'glut', Klutz: 'klutz', 'Power Construct': 'power', Ripen: 'ripen' };
 const KIND_LABEL = { cheek: 'Cheek Pouch', cud: 'Cud Chew', glut: 'Gluttony', klutz: 'Klutz', power: 'Power Construct', ripen: 'Ripen', unburden: 'Unburden' };
-const BERRY_KINDS = new Set(['cheek', 'cud', 'glut', 'ripen', 'unburden']);   // the ones Unnerve blocks
+const BERRY_KINDS = new Set(['cheek', 'cud', 'glut', 'ripen']);   // the ones Unnerve blocks
+// ---- Held-item stand-in (Jack, Nov 9 2026): every Pokémon holds an item at the start of each mission. It does nothing on its own,
+// but it IS the Berry stand-in: losing it loses the unused stand-in, and using the stand-in uses up the item. Unburden: Speed ×2 when it's gone.
+const holds = u => !!u && u.item !== false;
+const ownBerry = (b, u) => { const k = KIND_OF[abil(b, u)]; return k && BERRY_KINDS.has(k) ? k : null; };
+function itemGone(b, u, how) {
+  u.item = false;
+  if (abil(b, u) === 'Unburden' && onField(b, u) && !u.v?.unburden) { vol(u).unburden = true; blog(b, `${u.name}'s Unburden: its Speed doubles until it switches out!`); }
+}
+function loseItem(b, u, how) {   // knocked off, stolen, burned, flung… (its unused Berry stand-in goes with it)
+  if (!holds(u)) return false;
+  const k = ownBerry(b, u), had = k && !onceOf(u).used[k];
+  if (k) onceOf(u).used[k] = true;
+  blog(b, `${u.name} lost its item${had ? ` (and its ${KIND_LABEL[k]})` : ''}${how ? ` — ${how}` : ''}.`);
+  itemGone(b, u, how); return true;
+}
+// Uses the Pokémon's Berry stand-in right now (Stuff Cheeks, Teatime), whether or not its trigger has come
+function eatNow(b, u) {
+  if (!holds(u)) return false;
+  const k = ownBerry(b, u);
+  if (k && !onceOf(u).used[k]) {
+    const blk = berryBlock(b, u); if (blk) { blog(b, `${u.name} can't use its ${KIND_LABEL[k]} (${blk}).`); return false; }
+    useKind(b, u, { k });
+  } else { blog(b, `${u.name} used up its item.`); itemGone(b, u); }
+  return true;
+}
+// Bug Bite / Pluck: the user gets the target's unused stand-in effect once (heal or cure)
+function eatFoes(b, u, t) {
+  if (!holds(t)) return;
+  const k = ownBerry(b, t), fresh = k && !onceOf(t).used[k];
+  loseItem(b, t, `${u.name} ate it`);
+  if (!fresh || u.fainted) return;
+  if (k === 'cheek') { if (u.status) { u.status = null; u.slp = 0; } blog(b, `${u.name} gets ${t.name}'s Cheek Pouch: ${heal(u, u.maxHp / 3)} HP.`); }
+  if (k === 'cud') { if (u.hp * 2 < u.maxHp || !u.status) blog(b, `${u.name} gets ${t.name}'s Cud Chew: ${heal(u, u.maxHp / 4)} HP.`); else { u.status = null; u.slp = 0; blog(b, `${u.name} gets ${t.name}'s Cud Chew: status cured.`); } }
+  if (k === 'glut') blog(b, `${u.name} gets ${t.name}'s Gluttony: ${heal(u, u.maxHp * .33)} HP.`);
+  if (k === 'ripen') blog(b, `${u.name} gets ${t.name}'s Ripen: ${heal(u, u.maxHp / 2)} HP.`);
+}
 const onceOf = u => { const o = u.once || (u.once = {}); o.used = o.used || {}; return o; };
 const unnerved = (b, u) => foes(b, u).some(f => ['Unnerve', 'As One (Glastrier)', 'As One (Spectrier)'].includes(abil(b, f)));
+// Unnerve (foes), Magic Room (everyone) and Embargo (one Pokémon) stop the Berry stand-ins; a blocked one isn't used up
+const berryBlock = (b, u) => unnerved(b, u) ? 'Unnerve' : timerOn(b, 'magicroom') ? 'Magic Room' : u.v?.embargo ? 'Embargo' : null;
 const within3 = (b, x, y) => b.noMap || !x.pos || !y.pos || x.pos === 'table' || y.pos === 'table' || hexDistance(x.pos, y.pos) <= 3;
 function readyKinds(b, u) {
   const o = onceOf(u), out = [], k = KIND_OF[abil(b, u)];
@@ -3861,13 +3997,14 @@ function readyKinds(b, u) {
 }
 function kindTriggered(u, k) {
   const half = u.hp * 2 <= u.maxHp, below = u.hp * 2 < u.maxHp;
-  return { cheek: half || !!u.status, cud: below || !!u.status, glut: half, power: half, unburden: half, ripen: below }[k] || false;
+  return { cheek: half || !!u.status, cud: below || !!u.status, glut: half, power: half, ripen: below }[k] || false;
 }
 function checkConsumables(b, u) {
   if (!u || u.fainted || u.hp <= 0 || !onField(b, u)) return;
   for (const r of readyKinds(b, u)) {
     if (r.k === 'klutz' || !kindTriggered(u, r.k)) continue;
-    if (BERRY_KINDS.has(r.k) && unnerved(b, u)) { if (!onceOf(u).unnMsg) { onceOf(u).unnMsg = true; blog(b, `${u.name} is too nervous to use its ${KIND_LABEL[r.k]} (Unnerve).`); } continue; }
+    const blk = BERRY_KINDS.has(r.k) && berryBlock(b, u);
+    if (blk) { if (onceOf(u).unnMsg !== blk) { onceOf(u).unnMsg = blk; blog(b, blk === 'Unnerve' ? `${u.name} is too nervous to use its ${KIND_LABEL[r.k]} (Unnerve).` : `${u.name} can't use its ${KIND_LABEL[r.k]} (${blk}).`); } continue; }
     useKind(b, u, r);
   }
 }
@@ -3882,15 +4019,15 @@ function useKind(b, u, r) {
   if (r.k === 'glut') { blog(b, `${u.name}'s ${via} kicks in — its trainer picks heal or Speed.`); addChoice(b, { id: u.id, kind: 'glut' }); }
   if (r.k === 'power') blog(b, `${u.name}'s ${via} restores ${heal(u, u.maxHp / 2)} HP!`);
   if (r.k === 'ripen') blog(b, `${u.name}'s ${via} restores ${heal(u, u.maxHp / 2)} HP!`);
-  if (r.k === 'unburden') { blog(b, `${u.name}'s ${via} restores ${heal(u, u.maxHp / 4)} HP, and its Speed doubles until it switches out!`); vol(u).unburden = true; }
+  if (BERRY_KINDS.has(r.k) && r.stash === undefined && holds(u)) itemGone(b, u, 'eaten');   // its own stand-in was its item
   afterKindUsed(b, u, r);
 }
 function afterKindUsed(b, u, r) {
   // Symbiosis: once per battle, recharges an ally's used-up once-per-battle ability (Unnerve blocks the refill)
   const sym = fieldUnits(b).find(x => x.id !== u.id && x.side === u.side && abil(b, x) === 'Symbiosis' && !onceOf(x).symb && within3(b, x, u));
-  if (sym && !unnerved(b, u)) {
+  if (sym && !berryBlock(b, u)) {
     onceOf(sym).symb = true;
-    if (r.stash !== undefined) onceOf(u).stash = [...(onceOf(u).stash || []), r.k]; else onceOf(u).used[r.k] = false;
+    if (r.stash !== undefined) onceOf(u).stash = [...(onceOf(u).stash || []), r.k]; else { onceOf(u).used[r.k] = false; if (BERRY_KINDS.has(r.k)) u.item = true; }
     blog(b, `${sym.name}'s Symbiosis recharges ${u.name}'s ${KIND_LABEL[r.k]}.`);
   }
   // Pickup: once per battle, picks up a Cheek Pouch / Cud Chew / Gluttony / Klutz used within 3 hexes, for later
@@ -4099,7 +4236,7 @@ function stage11EndTurn(b, u) {
   if (a === 'Harvest' && u.harvestMode && !u.fainted) {
     const want = u.harvestMode === 'status' ? !!u.status : u.hp < u.maxHp;
     if (want) {
-      if (unnerved(b, u)) blog(b, `${u.name} is too nervous to use Harvest (Unnerve).`);
+      if (berryBlock(b, u)) blog(b, `${u.name} can't use Harvest (${berryBlock(b, u)}).`);
       else { const r = 1 + randInt(100), ok = sunFor(b, u) || r <= 50;
         if (!ok) blog(b, `${u.name}'s Harvest found nothing this time (app roll ${r}).`);
         else if (u.harvestMode === 'status') { blog(b, `${u.name}'s Harvest cured its ${STATUS_NAME[u.status].toLowerCase()} status${sunFor(b, u) ? ' (sun)' : ` (app roll ${r})`}.`); u.status = null; u.slp = 0; }
@@ -4161,12 +4298,16 @@ const RULE_TEXT = {
   Pursuit: 'Double power if the target is farther away at the start of your turn than it was at the end of your last turn.',
   'Quick Guard': 'Until your next turn, foes\' priority moves fail against you and allies within 3 hexes.',
 };
+// What a move / ability does in THIS game: the workbook's "This Game" column when filled, else the original games' Effect text.
+const GAME_TAG = '<i class="gametag" title="How it works in this game">This game</i>';
+const mvDesc = d => { const t = d?.game || RULE_TEXT[d?.name]; return t ? `${esc(t)} ${GAME_TAG}` : esc(d?.effect || ''); };
+const abDesc = name => { const a = getAbility(name); return a?.game ? `${esc(a.game)} ${GAME_TAG}` : esc(a?.effect || ''); };
 const moveCardHTML = (name, extra = '') => {
-  const d0 = getMove(name) || { name }, d = { ...d0, ...(name === 'Struggle' ? { type: 'Typeless' } : {}), ...(RULE_TEXT[name] ? { effect: RULE_TEXT[name] } : {}) };
+  const d0 = getMove(name) || { name }, d = { ...d0, ...(name === 'Struggle' ? { type: 'Typeless' } : {}), };
   const au = moveAuto(d), tag = au.auto === 'no' ? `<span class="pill warn" title="${esc(au.why)}">Not automated${au.why ? ': ' + esc(au.why) : ''}</span>`
     : au.auto === 'partial' ? `<span class="pill warn">Partly automated: ${esc(au.why)}</span>` : au.auto === 'none' ? `<span class="pill warn">No effect here: ${esc(au.why)}</span>` : '';
   return `<small><i class="tchip t-${d.type}">${d.type || '?'}</i> ${d.category || ''}${d.power ? ' · Power ' + d.power : ''}${d.accuracy ? ' · Acc ' + d.accuracy : d.alwaysHits ? ' · Never misses' : ''} · <span title="${esc(d.target || '')}">${esc(shapeLabel(d))}</span></small>
-    <b>${esc(name)}</b><span class="muted">${esc(d.effect || '')}</span>${tag}${extra}`;
+    <b>${esc(name)}</b><span class="muted">${mvDesc(d)}</span>${tag}${extra}`;
 };
 const hpBar = u => { const p = Math.max(0, u.hp / u.maxHp); return `<span class="hpbar"><i style="width:${(p * 100).toFixed(1)}%;background:${p > .5 ? 'var(--ok)' : p > .2 ? '#e0a400' : 'var(--bad)'}"></i></span><span class="hpnum">${u.hp}/${u.maxHp}</span>`; };
 const stageChips = u => STAGE_KEYS.filter(k => u.stages[k]).map(k => `<span class="pill ${u.stages[k] > 0 ? 'up' : 'down'}">${STAGE_LABEL[k]} ${u.stages[k] > 0 ? '+' : ''}${u.stages[k]}</span>`).join('');
@@ -4189,7 +4330,7 @@ function missionSetupDM(el, ctx) {
           <div><b>${esc(u.name)}</b><div class="muted" style="font-size:.8rem">Lv ${N} · ${u.types.join(' / ')} · Final: ${esc(l.name)}</div></div></div>
         <div class="statline">${STAT_KEYS.map(k => `<span>${STAT_LABEL[k]} <b>${u.stats[k]}</b></span>`).join('')}</div>
         <label class="field"><span style="font-size:.85rem">Ability</span><select data-ab="${l.final}">${abilityOptions(u.name).map(a => `<option value="${esc(a)}" ${a === u.ability ? 'selected' : ''}>${esc(a)}${abilityStatus(a).auto === 'yes' ? '' : ' (not automated)'}</option>`).join('')}</select></label>
-        <div class="abil">${esc(getAbility(u.ability)?.effect || '')} ${abilityTag(u.ability)}</div>
+        <div class="abil">${abDesc(u.ability)} ${abilityTag(u.ability)}</div>
         ${u.feud ? `<div class="banner warn" style="font-size:.85rem">Rivalry: starts at +${FEUD.start} to all five stats and only attacks ${esc(getLine(u.feud.replace('w_', ''))?.name || 'its rival')}. Every KO before +${FEUD.final} brings it back at full HP with +1 more (next to its rival). At +${FEUD.final} a trainer KO catches it; a KO by its rival still brings it back.</div>` : ''}
         ${u.feudShield ? `<div class="banner warn" style="font-size:.85rem">Rivalry: the trainers can't affect it until Zangoose and Seviper are both down.</div>` : ''}
         ${u.phase2 ? `<div class="banner warn" style="font-size:.85rem">Finale: when knocked out it comes back as <b>${esc(u.phase2)}</b> (${esc(FINALE.thenAbility)}, same moves, full HP). Only that second KO catches it.</div>` : ''}
@@ -4236,6 +4377,7 @@ function missionSetupDM(el, ctx) {
       if (team.length && leads.length !== leadsNeeded(party, perPlayer)) missing.push(`${p.name} (${leadsNeeded(party, perPlayer)})`);
       lastParties[p.id] = party.map(m => m.uid);
       for (const m of party) { const u = unitFromMon(p.id, m); if (leads.includes(m)) { u.out = true; u.revealed = true; } units[u.id] = u; }
+      if ((teams[p.id] || []).some(m => !m.gender && m.final)) { const g = Object.fromEntries(party.map(m => [m.uid, units['p_' + m.uid].gender])); DB.update(PLAYER(cid, p.id), { team: (teams[p.id] || []).map(m => m.gender || !m.final ? m : { ...m, gender: g[m.uid] || rollGender(m.final) }) }).catch(saveErr); }
     }
     if (missing.length) return toast(`Still need to star who goes out first: ${missing.join(', ')}`);
     if (!Object.values(units).some(u => u.side === 'p')) return toast('No player has a ready Pokémon yet');
@@ -4406,7 +4548,7 @@ function battleView(el, ctx) {
   const aiMode = c.settings?.wildAI || 'off';
   let aiPanel = '', aiDo = null, aiManual = false;
   if (isDM && aiMode === 'on' && b.started && !b.over) {   // the Wild AI answers its own Pokémon's ability choices (Gluttony: heal)
-    const i = (b.choices || []).findIndex(ch => b.units[ch.id]?.side === 'w' && ch.kind !== 'catch');   // the DM always picks catches
+    const i = (b.choices || []).findIndex(ch => b.units[ch.id]?.side === 'w' && ch.kind !== 'catch' && ch.kind !== 'ko');   // the DM always picks catches and KOs
     if (i >= 0 && AI_RUN !== 'choice' + (b.log || []).length) { AI_RUN = 'choice' + (b.log || []).length; const ch = b.choices[i], k = choiceOptions(b, ch)[0]?.key || '';
       setTimeout(() => { const nb = clone(b); resolveChoice(nb, i, k); save(settle(nb)); }, 400); }
   }
@@ -4489,7 +4631,7 @@ function battleView(el, ctx) {
         if (redir) { if (R.kind === 'line') R.dirs.forEach(d => { if (!d.hit.some(x => x.id === redir.id)) d.hit = []; }); else if (R.units) R.units = R.units.filter(x => x.id === redir.id); }
         const isFoe = x => isEnemy(b, turnU, x);   // (Mission 12: Zangoose / Seviper see only each other)
         const card = (x, on, attr) => { const e = effAgainst(b, turnU, viewAs(b, x, isDM), mv);
-          return `<button class="target ${on ? 'on' : ''} side-${x.side}" ${attr}>${monImg(x.name, x.shiny, 'spr sm')}<div><b>${esc(x.name)}</b> <span class="muted">${isFoe(x) ? esc(sideName(b, x)) : 'ally'}</span>
+          return `<button class="target ${on ? 'on' : ''} side-${x.side}" ${attr}>${monImg(x.name, x.shiny, 'spr sm')}<div><b>${esc(x.name)}</b>${genderSym(x.gender)} <span class="muted">${isFoe(x) ? esc(sideName(b, x)) : 'ally'}</span>
             <div class="types">${shownTypes(x, isDM).map(t2 => `<i class="tchip t-${t2}">${t2}</i>`).join('')}</div><div class="abil">${abilityHidden(b, x, isDM) ? '?' : esc(abil(b, x) || '')}</div>${hpBar(x)}<div class="tgtinfo">${statusChip(x)} ${volChips(b, x)} ${alreadyHas(b, mv, x) ? `<span class="already">${esc(alreadyHas(b, mv, x))}</span>` : ''}</div>${e !== null ? `<div class="eff e${String(e).replace('.', '')}">${effLabel(e)}</div>` : ''}</div></button>`; };
         let pick = '', allyBtn = '';
         const allyToggle = n => n ? `<button class="btn small ghost" data-act="allies">${BUI.allies ? 'Hide allies' : `Show allies (${n})`}</button>` : '';
@@ -4548,7 +4690,7 @@ function battleView(el, ctx) {
   const order = upcoming(b, 7).map(id => b.units[id]).filter(Boolean);
   const unitRow = u => `<div class="unitrow ${u.fainted ? 'fainted' : ''} ${b.turn?.id === u.id ? 'now' : ''}" ${isDM ? `data-edit="${u.id}"` : ''}>
       <span class="ring" style="border-color:${ringOf(u)}">${monImg(u.name, u.shiny, 'spr xs')}</span>
-      <div style="flex:1;min-width:0"><div><b>${esc(u.name)}</b> <span class="muted" style="font-size:.85rem">Lv ${u.level}${u.side === 'p' ? ' · ' + esc(b.names?.[u.owner] || '') : ''}${!u.out && !u.fainted ? ' · bench' : ''}${u.kos ? ` · ${u.kos} KO` : ''}</span> ${statusChip(u)} ${stageChips(u)} ${volChips(b, u)}</div>
+      <div style="flex:1;min-width:0"><div><b>${esc(u.name)}</b>${genderSym(u.gender)} <span class="muted" style="font-size:.85rem">Lv ${u.level}${u.side === 'p' ? ' · ' + esc(b.names?.[u.owner] || '') : ''}${!u.out && !u.fainted ? ' · bench' : ''}${u.kos ? ` · ${u.kos} KO` : ''}</span> ${statusChip(u)} ${stageChips(u)} ${volChips(b, u)}</div>
         <div class="abil">${abilityHidden(b, u, isDM) ? '<span class="muted">Ability: ?</span>' : `${esc(abil(b, u) || u.ability || '')}${(u.ab?.now && u.ab.now !== u.ability) ? ` <span class="muted">(was ${esc(u.ability)})</span>` : ''} ${abilityTag(abil(b, u) || u.ability)}`}${(isDM || (u.side === 'p' && u.owner === viewer)) && u.illusion ? ` <span class="pill warn">Really ${esc(u.realName)} (Illusion)</span>` : ''} <span class="muted" style="font-size:.8rem">${shownTypes(u, isDM).join(' / ')}</span></div>${hpBar(u)}</div></div>`;
   // Turn meters: each Pokémon's meter filling toward its Order number (the one acting shows full)
   const meterOf = u => { const ord = tierOf(u, b).order; return b.turn?.id === u.id ? { ord, val: ord, pct: 100 } : { ord, val: Math.min(u.meter, ord), pct: Math.min(100, 100 * u.meter / ord) }; };
@@ -4587,7 +4729,7 @@ function battleView(el, ctx) {
   if (!b.noMap) renderBoard(el.querySelector('#bboard'), {
     cells: mis.cells, blocked: mis.blocked, starts: mis.starts, wilds: mis.wilds, reach: lit, aim,
     selected: turnU?.pos && turnU.pos !== 'table' ? turnU.pos : null,
-    units: units.filter(u => onField(b, u)).map(u => ({ key: u.pos, img: spriteUrl(getPokemon(u.name), u.shiny), ring: ringOf(u), hp: u.hp / u.maxHp, mine: u.side === 'p' && u.owner === viewer, status: u.status, tags: boardTags(u), hidden: !!(u.v?.charging && SEMI_INVULN[u.v.charging.move]) })),
+    units: units.filter(u => onField(b, u)).map(u => ({ key: u.pos, img: spriteUrl(getPokemon(u.name), u.shiny), ring: ringOf(u), hp: u.hp / u.maxHp, mine: u.side === 'p' && u.owner === viewer, status: u.status, gender: u.gender, tags: boardTags(u), hidden: !!(u.v?.charging && SEMI_INVULN[u.v.charging.move]) })),
     tiles: (b.hazards || []).map(h => ({ key: h.hex, text: HAZARD_ICON[h.kind] + (h.layers > 1 ? h.layers : ''), color: h.side === 'w' ? 'var(--ink)' : 'var(--accent)' }))
   }, tap || (isDM ? key => { const u = units.find(x => onField(b, x) && x.pos === key); if (u) { BUI.dmMove = u.id; ctx.redraw(); } } : null));
 
@@ -4667,7 +4809,7 @@ function battleView(el, ctx) {
       const res = calcDamage({ b: nb2, att: me2, def: me2, move: { name: 'Confusion damage', type: '???', category: 'Physical', power: 40 }, roll: d.total, crit: false, spread: false });
       const dmg = Math.min(me2.hp, res.damage); me2.hp -= dmg;
       blog(nb2, `${me2.name} hurt itself in its confusion! −${dmg} HP. (rolled ${r.total})`);
-      if (me2.hp === 0) faint(nb2, me2, null);
+      if (me2.hp === 0) { me2.koBy = me2.v.confused?.by || null; faint(nb2, me2, null); delete me2.koBy; }
       return save(finishTurnSafe(nb2));
     }
     if (a === 'love') {
@@ -5033,7 +5175,7 @@ const newMovesNote = m => { const nm = m.newMoves; if (!nm || !(nm.levelUp?.leng
   return `<div class="newmoves">✨ ${nm.levelUp?.length ? `<b>New moves to learn:</b> ${list(nm.levelUp)}` : ''}${nm.levelUp?.length && nm.tms?.length ? '<br>' : ''}${nm.tms?.length ? `<b>Now allowed as a TM re-roll:</b> ${list(nm.tms)}` : ''}</div>`; };
 async function finishMission(ctx) {
   const { c, mis, cid, misNum, teams } = ctx, b = mis.battle, N = misNum, L = N + 1;
-  if ((b.choices || []).some(ch => ch.kind === 'catch')) return toast('Pick who gets the catch first (shown above the map)');
+  if ((b.choices || []).some(ch => ch.kind === 'catch' || ch.kind === 'ko')) return toast('Pick who gets the catch or KO first (shown above the map)');
   if (!confirm(`Finish Mission ${N}? Everyone's Pokémon go to level ${L}, catches join their teams, and players get their re-rolls and EVs.`)) return;
   const kosBy = {}; for (const k of b.kos || []) kosBy[k.by] = (kosBy[k.by] || 0) + 1;
   const bonusMsgs = [];   // Honey Gather / Pickup / Ball Fetch bonus re-rolls (rolled by the app)
@@ -5078,7 +5220,7 @@ async function finishMission(ctx) {
   } catch (e) { saveErr(e); }
 }
 // A new caught Pokémon's team record (set up on the player's phone afterwards)
-const catchRecord = (ct, L, key) => ({ uid: 'm' + Date.now().toString(36) + randInt(1e6).toString(36), final: ct.final, finalName: getLine(ct.final)?.name || ct.species, species: formAtLevel(ct.final, L) || ct.species,
+const catchRecord = (ct, L, key) => ({ uid: 'm' + Date.now().toString(36) + randInt(1e6).toString(36), final: ct.final, finalName: getLine(ct.final)?.name || ct.species, species: formAtLevel(ct.final, L) || ct.species, gender: ct.gender || rollGender(ct.final),
   pickType: null, level: L, shiny: false, evs: Object.fromEntries(STAT_KEYS.map(k => [k, 0])), evPending: Math.min(510, 10 * L),
   ivs: null, ivRolls: null, nature: null, natureRolls: null, ability: null, abilitySlot: null, abilityRolls: null, moves: [], step: 'ivs', setupMode: 'catch', catchKey: key });
 // DM, after a mission: give a catch for a wild Pokémon that fainted without being caught (e.g. before the Nov 2026 catch rule)
@@ -5087,7 +5229,7 @@ async function giveCatchLater(ctx, unitId, pid) {
   if ((c.takenFinals || []).includes(u.final)) return toast(`${u.name} is already taken`);
   try {
     const d = await once(PLAYER(cid, pid)), team = [...(d?.team || [])], key = `${N}:${u.final}`;
-    if (!team.some(m => m.catchKey === key)) team.push(catchRecord({ final: u.final, species: u.name }, N + 1, key));
+    if (!team.some(m => m.catchKey === key)) team.push(catchRecord({ final: u.final, species: u.name, gender: u.gender }, N + 1, key));
     await DB.set(PLAYER(cid, pid), { team });
     await DB.update(CAMP(cid), { takenFinals: [...new Set([...(c.takenFinals || []), u.final])] });
     await DB.update(MISSION(cid, N), { 'battle.catches': [...(b.catches || []), { pid, final: u.final, species: u.name, by: null, late: true }] });
@@ -5147,6 +5289,23 @@ function planSummary(m) {
   if (f.evs) bits.push(f.evs.length ? `<span class="muted">EVs short of plan: ${f.evs.map(k => STAT_LABEL[k]).join(', ')}</span>` : '<span class="up">✓ EVs</span>');
   return `<div class="plansum">Plan: ${bits.join(' · ') || '<span class="muted">nothing set</span>'}</div>`;
 }
+// Standard builds for this Pokémon's final form (workbook Builds tab, from Smogon's sets). "Use this" fills the plan.
+const buildsFor = m => (typeof BUILDS_DATA !== 'undefined' && BUILDS_DATA[m.final]) || [];
+const linePool = m => { const l = (typeof LINES_DATA !== 'undefined' ? LINES_DATA : []).find(x => x.final === m.final); return new Set([m.finalName, m.species, ...(l?.path || []).map(q => q.name)].filter(Boolean).flatMap(n => getMovepool(n).map(x => x.move))); };
+const evText = evs => STAT_KEYS.filter(k => evs?.[k]).map(k => `${evs[k]} ${STAT_LABEL[k]}`).join(' / ') || '—';
+function buildCards(m, plan) {
+  const bs = buildsFor(m); if (!bs.length) return '';
+  const pool = linePool(m);
+  return `<details class="builds" open><summary><b>Standard builds (${bs.length})</b> <span class="muted">— common competitive sets; items and Tera don't exist here</span></summary><div class="stack" style="--gap:8px;margin-top:8px">${bs.map((x, i) => {
+    const n = x.nature && natureInfo(x.nature), ab = x.slot ? abilityBySlot(m.species, x.slot) : null;
+    const same = plan.nature === (x.nature || '') && plan.abilitySlot === (x.slot || '') && STAT_KEYS.every(k => (+plan.evs[k] || 0) === (x.evs?.[k] || 0));
+    return `<div class="build${same ? ' on' : ''}"><div class="row" style="gap:8px;align-items:center;flex-wrap:nowrap"><div style="min-width:0"><b>${esc(x.build || 'Build')}</b><div class="muted" style="font-size:.78rem">${esc(x.source || '')}</div></div><div class="spacer"></div><button class="btn small${same ? '' : ' primary'}" style="flex:none" data-usebuild="${i}">${same ? '✓ In plan' : 'Use this'}</button></div>
+      <div style="font-size:.88rem"><b>Nature</b> ${esc(x.nature || '—')}${n?.up ? ` <span class="muted">(+${STAT_LABEL[n.up]} −${STAT_LABEL[n.down]})</span>` : ''} · <b>Ability</b> ${esc(x.ability || '—')}${x.slot ? ` <span class="muted">(slot ${x.slot === 'H' ? 'Hidden' : x.slot}${ab && ab !== x.ability ? `: ${esc(ab)} for ${esc(m.species)} now` : ''})</span>` : x.ability ? ' <span class="muted">(not a slot it has here)</span>' : ''}</div>
+      <div style="font-size:.88rem"><b>EVs</b> ${evText(x.evs)} · <b>IVs that matter</b> ${(x.ivStats || []).map(k => STAT_LABEL[k]).join(', ') || '—'}</div>
+      <div style="font-size:.88rem"><b>Moves</b> ${(x.moves || []).map(slot => slot.map(mv => pool.has(mv) ? esc(mv) : `<s class="muted" title="Not in its move list in this game">${esc(mv)}</s>`).join(' or ')).join(' / ')}</div>
+      ${x.notes ? `<div class="muted" style="font-size:.8rem">${esc(x.notes)}</div>` : ''}</div>`; }).join('')}</div>
+    <div class="muted" style="font-size:.78rem;margin-top:6px">Struck-out moves aren't in its move list in this game. Use this fills nature, ability slot, IVs that matter and EVs — moves stay yours to pick.</div></details>`;
+}
 function planModal(m, saveMon) {
   const fin = finalOf(m), cur = getPokemon(m.species);
   const plan = { nature: m.plan?.nature || '', abilitySlot: m.plan?.abilitySlot || '', ivStats: [...(m.plan?.ivStats || [])], evs: { ...(m.plan?.evs || {}) } };
@@ -5154,18 +5313,22 @@ function planModal(m, saveMon) {
   openModal((card, close, redraw) => {
     const evTotal = STAT_KEYS.reduce((a, k) => a + (+plan.evs[k] || 0), 0);
     card.innerHTML = `<h2 style="margin:0">Plan for ${esc(m.species)}</h2><div class="muted">What you're aiming for. Re-rolls and EVs get flagged against this.</div>
+      ${buildCards(m, plan)}
       <label class="field"><span>Target nature</span><select id="pNat"><option value="">— none —</option>${NATURE_NAMES.map(n => { const x = natureInfo(n); return `<option value="${n}" ${n === plan.nature ? 'selected' : ''}>${n}${x.up ? ` (+${STAT_LABEL[x.up]} −${STAT_LABEL[x.down]})` : ' (neutral)'}</option>`; }).join('')}</select></label>
       <div><div style="font-weight:650;margin-bottom:6px">Target ability</div><div class="stack" style="--gap:6px">
         <button class="opt wide ${!plan.abilitySlot ? 'on' : ''}" data-ab=""><b>— none —</b></button>
         ${slots.map(([sl, a, fa]) => `<button class="opt wide ${sl === plan.abilitySlot ? 'on' : ''}" data-ab="${sl}"><small>Slot ${sl === 'H' ? 'Hidden' : sl}${sl === m.abilitySlot ? ' · current' : ''}</small>
-          <b>${esc(a)}</b><span class="muted">${esc(getAbility(a)?.effect || '')}</span>${abilityTag(a)}
-          ${fa && fa !== a ? `<b style="margin-top:6px">→ ${esc(fa)} <span class="muted" style="font-weight:400">as ${esc(m.finalName)}</span></b><span class="muted">${esc(getAbility(fa)?.effect || '')}</span>${abilityTag(fa)}` : ''}</button>`).join('')}</div></div>
+          <b>${esc(a)}</b><span class="muted">${abDesc(a)}</span>${abilityTag(a)}
+          ${fa && fa !== a ? `<b style="margin-top:6px">→ ${esc(fa)} <span class="muted" style="font-weight:400">as ${esc(m.finalName)}</span></b><span class="muted">${abDesc(fa)}</span>${abilityTag(fa)}` : ''}</button>`).join('')}</div></div>
       <div><div style="font-weight:650;margin-bottom:6px">IVs that matter (you want these at 31)</div><div class="seg">${STAT_KEYS.map(k => `<button aria-pressed="${plan.ivStats.includes(k)}" data-iv="${k}">${STAT_LABEL[k]} <span class="muted">${m.ivs?.[k] ?? '–'}</span></button>`).join('')}</div></div>
       <div><div style="font-weight:650;margin-bottom:6px">Target EVs <span class="muted">(${evTotal}/510, max 252 each)</span></div>
         <div class="two">${STAT_KEYS.map(k => `<label class="field"><span>${STAT_LABEL[k]} <span class="muted">(Lv 100 ${esc(m.finalName)}: ${calcStat(k, fin.stats[k], m.ivs?.[k] ?? 31, +plan.evs[k] || 0, 100, plan.nature || m.nature)})</span></span><input type="number" min="0" max="252" step="4" data-ev="${k}" value="${plan.evs[k] || ''}" placeholder="0"></label>`).join('')}</div></div>
       ${evTotal > 510 ? '<div class="banner bad">Target EVs add up to more than 510.</div>' : ''}
       <div class="row"><button class="btn ghost" data-x>Cancel</button><div class="spacer"></div><button class="btn primary" data-ok ${evTotal > 510 ? 'disabled' : ''}>Save plan</button></div>`;
     card.querySelector('#pNat').onchange = e => { plan.nature = e.target.value; redraw(); };
+    card.querySelectorAll('[data-usebuild]').forEach(x => x.onclick = () => { const bd = buildsFor(m)[+x.dataset.usebuild]; if (!bd) return;
+      plan.nature = bd.nature && NATURE_NAMES.includes(bd.nature) ? bd.nature : plan.nature; plan.abilitySlot = bd.slot && slots.some(z => z[0] === bd.slot) ? bd.slot : plan.abilitySlot;
+      plan.ivStats = [...(bd.ivStats || [])]; plan.evs = { ...(bd.evs || {}) }; redraw(); toast(`Plan filled from "${bd.build}" — tap Save plan to keep it`); });
     card.querySelectorAll('[data-ab]').forEach(x => x.onclick = () => { plan.abilitySlot = x.dataset.ab; redraw(); });
     card.querySelectorAll('[data-iv]').forEach(x => x.onclick = () => { const k = x.dataset.iv; plan.ivStats = plan.ivStats.includes(k) ? plan.ivStats.filter(y => y !== k) : [...plan.ivStats, k]; redraw(); });
     card.querySelectorAll('[data-ev]').forEach(x => x.onchange = () => { plan.evs[x.dataset.ev] = Math.max(0, Math.min(252, parseInt(x.value) || 0)); redraw(); });
@@ -5220,7 +5383,7 @@ function rerollModal(m, saveMon, mode, N) {
       body = `Rolled <b>${rr.total}</b> → IV <b>${iv}</b>. Put it on a stat, or discard it.${pri.length ? ' <span class="muted">★ = a stat your plan cares about</span>' : ''}`;
       choices = `<div class="optgrid">${STAT_KEYS.map(k => `<button class="opt ${pri.includes(k) && iv > m.ivs[k] ? 'want' : ''}" data-iv="${k}"><b>${STAT_LABEL[k]}${pri.includes(k) ? ' ★' : ''}</b><small>now ${m.ivs[k]}${iv > m.ivs[k] ? ' ▲ better' : iv < m.ivs[k] ? ' ▼ worse' : ' same'}</small></button>`).join('')}</div>`;
     } else if (rr.cat === 'nature') { const n = natureFromD100(rr.total); body = `Rolled <b>${rr.total}</b> → <b>${n}</b> (${natureTag(n)}). Current: ${esc(m.nature)} (${natureTag(m.nature)}).${planNote(m.plan?.nature ? n === m.plan.nature : true, m.plan?.nature)}`; choices = `<button class="btn primary" data-keep>Switch to ${n}</button>`; }
-    else if (rr.cat === 'ability') { const a = abilityFromD100(p, rr.total); body = `Rolled <b>${rr.total}</b> → <b>${esc(a.name)}</b>${a.slot === 'H' ? ' (hidden)' : ''}. Current: ${esc(m.ability)}.<div class="muted" style="font-size:.9rem">${esc(getAbility(a.name)?.effect || '')}</div>${planNote(m.plan?.abilitySlot ? a.slot === m.plan.abilitySlot : true, m.plan?.abilitySlot ? abilityBySlot(m.species, m.plan.abilitySlot) : '')}`; choices = `<button class="btn primary" data-keep>Switch to ${esc(a.name)}</button>`; }
+    else if (rr.cat === 'ability') { const a = abilityFromD100(p, rr.total); body = `Rolled <b>${rr.total}</b> → <b>${esc(a.name)}</b>${a.slot === 'H' ? ' (hidden)' : ''}. Current: ${esc(m.ability)}.<div class="muted" style="font-size:.9rem">${abDesc(a.name)}</div>${planNote(m.plan?.abilitySlot ? a.slot === m.plan.abilitySlot : true, m.plan?.abilitySlot ? abilityBySlot(m.species, m.plan.abilitySlot) : '')}`; choices = `<button class="btn primary" data-keep>Switch to ${esc(a.name)}</button>`; }
     else { const hit = rr.total === 3; body = hit ? `Rolled <b>3</b> — <b>it's shiny!</b> ★` : `Rolled <b>${rr.total}</b>. Not shiny (needs a total of 3).`; choices = hit ? `<button class="btn primary" data-keep>Make it shiny ★</button>` : ''; }
     card.innerHTML = `<h2 style="margin:0">${esc(m.species)}: re-roll result</h2><div>${body}</div>${choices}<div class="row"><div class="spacer"></div><button class="btn ghost" data-discard>${rr.cat === 'shiny' && rr.total !== 3 ? 'OK' : 'Discard'}</button></div>`;
     card.querySelectorAll('[data-iv]').forEach(x => x.onclick = () => clear({ ivs: { ...m.ivs, [x.dataset.iv]: Math.min(31, rr.total) } }));
@@ -5431,6 +5594,7 @@ function renderBoard(svg, o, onTap) {
       const more = i === 2 && u.tags.length > 3, txt = more ? `+${u.tags.length - 2}` : tg, wd = Math.max(7, 1.9 * txt.length + 2.2);
       badges += `<g class="stbadge"><rect x="${x - 1.2 - wd}" y="${y - 9 + i * 4.8}" width="${wd}" height="4.4" rx="1.4" fill="#eef1f6" stroke="#4a5568" stroke-width=".35"/><text x="${x - 1.2 - wd / 2}" y="${y - 6.75 + i * 4.8}" fill="#2d3748">${esc(txt)}</text></g>`;
     });
+    if (u.gender === 'M' || u.gender === 'F') badges += `<text x="${x + 8.3}" y="${y + 3.6}" font-size="6" font-weight="800" text-anchor="middle" fill="${u.gender === 'M' ? '#2f7fd1' : '#d6457a'}" stroke="#fff" stroke-width=".5" paint-order="stroke">${u.gender === 'M' ? '♂' : '♀'}</text>`;
     if (u.status && STATUS_COLOR[u.status]) badges += `<g class="stbadge"><rect x="${x + 1.2}" y="${y - 9}" width="9" height="4.4" rx="1.4" fill="${STATUS_COLOR[u.status][0]}" stroke="${STATUS_COLOR[u.status][1]}" stroke-width=".35"/><text x="${x + 5.7}" y="${y - 6.75}" fill="${STATUS_COLOR[u.status][1]}">${STATUS_SHORT[u.status]}</text></g>`;
   }
   if (o.selected) { const [x, y] = xy(o.selected); h += `<polygon class="sel" points="${poly(x, y, S * 1.02)}"/>`; }
