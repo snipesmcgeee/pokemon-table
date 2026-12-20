@@ -1497,6 +1497,116 @@ function defaultWildMoves(species, level) {
 }
 const abilityOptions = species => { const p = getPokemon(species) || {}; return [...(p.abilities || []), ...(p.hidden ? [p.hidden] : [])]; };
 
+// ═══ Exhibition rosters (Jack, Dec 20 2026) ═══════════════════════════
+// Four ways to make an exhibition Pokémon. Each returns a "mon" record shaped like a campaign Pokémon
+// (species, final, level, ivs, evs, nature, ability, moves…), so the same stat and battle code works on it.
+// Nothing here reads or changes a campaign.
+const EX_SETUP = new Set(['Swords Dance', 'Dragon Dance', 'Nasty Plot', 'Calm Mind', 'Bulk Up', 'Quiver Dance', 'Shell Smash', 'Shift Gear', 'Victory Dance', 'Coil', 'Hone Claws', 'Work Up', 'Growth', 'Howl', 'Tail Glow', 'Clangorous Soul', 'No Retreat', 'Fillet Away', 'Agility', 'Rock Polish', 'Autotomize']);
+const EX_RECOVER = new Set(['Recover', 'Roost', 'Slack Off', 'Soft-Boiled', 'Milk Drink', 'Synthesis', 'Moonlight', 'Morning Sun', 'Shore Up', 'Heal Order', 'Strength Sap', 'Life Dew']);
+// Attacks that only work in special situations (a sleeping target, first turn out, after using every other move…)
+const EX_SKIP = new Set(['Dream Eater', 'Last Resort', 'Snore', 'Belch', 'Spit Up', 'Synchronoise', 'Steel Roller', 'Fake Out', 'First Impression', 'Focus Punch', 'Shell Trap', 'Beak Blast', 'Bide', 'Counter', 'Mirror Coat', 'Metal Burst', 'Comeuppance', 'Natural Gift', 'Fling', 'Poltergeist', 'Upper Hand', 'Sucker Punch', 'Thunderclap']);
+const exUid = () => 'x' + Date.now().toString(36) + randInt(1e9).toString(36);
+const allStats = v => Object.fromEntries(STAT_KEYS.map(k => [k, v]));
+// Which line a species belongs to (its own line first when it's a line's final; else the first line that passes through it)
+function lineOfSpecies(name) {
+  return LINES_DATA.find(l => l.name === name) || LINES_DATA.find(l => l.path.some(q => q.name === name)) || null;
+}
+// Every species an exhibition can pick: everything on an evolution line (battle-only forms come in through battle)
+function exSpeciesList() {
+  const seen = new Set(); for (const l of LINES_DATA) for (const q of l.path) if (getPokemon(q.name)) seen.add(q.name);
+  return [...seen];
+}
+// How good a damaging move is for this Pokémon (no target in mind): power × accuracy × STAB × how well its attacking stat fits
+function exMoveValue(species, level, mv) {
+  if (!mv || mv.category === 'Status' || mv.name === 'Struggle' || EX_SKIP.has(mv.name)) return 0;
+  const p = getPokemon(species) || {}, st = p.stats || {}, fx = mv.fx || {}, eff = String(mv.effect || '');
+  if (/user faints|user loses all|user's HP becomes/i.test(eff) || ['Explosion', 'Self-Destruct', 'Memento', 'Final Gambit', 'Misty Explosion', 'Healing Wish', 'Lunar Dance'].includes(mv.name)) return 0;
+  let pw = mv.power;
+  if (!pw && fx.fixed === 'level') pw = level;   // Seismic Toss / Night Shade: worth about their level in power
+  else if (!pw && fx.fixed) pw = fx.fixed;
+  else if (!pw && mv.name === 'Return') pw = Math.floor(Math.min(255, level * 7) / 2.5);   // friendship = Level × 7 (house rule)
+  if (!pw) return 0;   // power depends on the target (Low Kick, Gyro Ball…)
+  const h = parseHits(mv.hits); pw *= Array.isArray(h) ? (h[0] + h[1]) / 2 : (h || 1);
+  const acc = mv.alwaysHits || !mv.accuracy ? 1 : mv.accuracy / 100;
+  const stab = (p.types || []).includes(mv.type) && !fx.fixed ? 1.5 : 1;
+  const top = Math.max(st.atk || 1, st.spa || 1), fit = fx.fixed ? 1 : ((mv.category === 'Physical' ? st.atk : st.spa) || 1) / top;
+  let v = pw * acc * stab * fit;
+  if (/must recharge|recharge/i.test(eff)) v *= .5;
+  else if (/(charges|first turn|on turn 1|flies up|digs underground|dives|springs up|vanishes|absorbs light)/i.test(eff)) v *= .6;
+  if (fx.recoil) v *= .9;
+  if (['Future Sight', 'Doom Desire'].includes(mv.name)) v *= .6;   // lands two turns later
+  if (/lowers the user's (sp\. atk|special attack|attack) by 2/i.test(eff)) v *= .85;
+  return v;
+}
+// Standard moves: the best four it could know by leveling up to this level (moves from earlier forms count, no TMs).
+// Strong attacks of its own types first, then attacks of other types, and at most one status move (a stat boost or recovery).
+function exBestMoves(species, level, pool) {
+  const names = (pool || knowableMoves(species, level)).filter(n => getMove(n));
+  const st = getPokemon(species)?.stats || {}, phys = (st.atk || 0) >= (st.spa || 0);
+  const dmg = names.map(n => ({ n, v: exMoveValue(species, level, getMove(n)) })).filter(x => x.v > 0);
+  const picks = [], types = new Set();
+  while (picks.length < 3 && dmg.length) {   // up to three attacks; a type already picked counts for a lot less
+    dmg.sort((a, b2) => (b2.v * (types.has(getMove(b2.n).type) ? .4 : 1)) - (a.v * (types.has(getMove(a.n).type) ? .4 : 1)) || a.n.localeCompare(b2.n));
+    const x = dmg.shift(); picks.push(x.n); types.add(getMove(x.n).type);
+  }
+  // One status move: a matching stat boost (Swords Dance for a physical attacker…), else recovery
+  const boostScore = n => { const u = getMove(n)?.fx?.user || {}; return (phys ? (u.atk || 0) : (u.spa || 0)) * 2 + (u.spe || 0); };
+  const setup = names.filter(n => EX_SETUP.has(n) && boostScore(n) >= 2).sort((a, b2) => boostScore(b2) - boostScore(a) || a.localeCompare(b2))[0];
+  const rec = names.filter(n => EX_RECOVER.has(n)).sort()[0];
+  const status = picks.length >= 2 ? (setup || rec) : null;
+  if (status) picks.push(status);
+  // Still short of four: more attacks (other types still preferred), then anything else it knows
+  while (picks.length < 4 && dmg.length) {
+    dmg.sort((a, b2) => (b2.v * (types.has(getMove(b2.n).type) ? .4 : 1)) - (a.v * (types.has(getMove(a.n).type) ? .4 : 1)) || a.n.localeCompare(b2.n));
+    const x = dmg.shift(); picks.push(x.n); types.add(getMove(x.n).type);
+  }
+  for (const n of [...names].sort()) { if (picks.length >= 4) break; if (!picks.includes(n) && n !== 'Struggle') picks.push(n); }
+  return picks.slice(0, 4);
+}
+const exBase = (species, level, line) => ({ uid: exUid(), species, final: line?.final ?? null, finalName: line?.name || species, level, shiny: false, gender: line ? rollGender(line.final) : 'N' });
+// Standard: IVs all 31, EVs spread evenly (85 each), neutral nature (Hardy), first ability, best level-up moves
+function exStandard(species, level) {
+  const line = lineOfSpecies(species), p = getPokemon(species);
+  return { ...exBase(species, level, line), source: 'standard', ivs: allStats(31), evs: allStats(85), nature: 'Hardy',
+    ability: p?.abilities?.[0] || p?.hidden || null, abilitySlot: '1', moves: exBestMoves(species, level) };
+}
+// Smogon: a build from the Builds tab for its line (build = which one; the first by default). IVs 31 in the stats the set
+// cares about, 0 in the rest (as the sets intend). Each move slot takes the first option this species can learn (TMs count here);
+// a slot with none it can learn gets a Standard pick. No build for its line → Standard.
+function exSmogon(species, level, build = 0) {
+  const line = lineOfSpecies(species), bs = line ? (BUILDS_DATA?.[line.final] || []) : [], x = bs[build] || bs[0];
+  if (!x) return { ...exStandard(species, level), source: 'standard', note: 'No Smogon build for this line — Standard used' };
+  const can = new Set(getMovepool(species).map(m => m.move)), moves = [];
+  for (const slot of x.moves || []) { const m = slot.find(n => can.has(n) && getMove(n) && !moves.includes(n)); if (m) moves.push(m); }
+  for (const n of exBestMoves(species, level)) { if (moves.length >= 4) break; if (!moves.includes(n)) moves.push(n); }
+  const ivs = Object.fromEntries(STAT_KEYS.map(k => [k, !(x.ivStats || []).length || x.ivStats.includes(k) ? 31 : 0]));
+  return { ...exBase(species, level, line), source: 'smogon', build: x.build || 'Build', buildSource: x.source || '', ivs,
+    evs: Object.fromEntries(STAT_KEYS.map(k => [k, x.evs?.[k] || 0])), nature: x.nature || 'Hardy',
+    ability: abilityBySlot(species, x.slot || '1') || x.ability, abilitySlot: x.slot || '1', moves: moves.slice(0, 4) };
+}
+// Random: a random line, in the form it has at this level; random IVs (0–31), nature and ability; EVs as a wild Pokémon
+// of that level; four random moves from everything it can learn (any method).
+function exRandom(level) {
+  const lines = LINES_DATA.filter(l => getPokemon(formAtLevel(l.final, level))), line = lines[randInt(lines.length)];
+  const species = formAtLevel(line.final, level), opts = abilityOptions(species);
+  const pool = [...new Set(getMovepool(species).map(m => m.move))].filter(n => getMove(n) && n !== 'Struggle');
+  return { ...exBase(species, level, line), source: 'random', ivs: Object.fromEntries(STAT_KEYS.map(k => [k, randInt(32)])),
+    evs: Object.fromEntries(STAT_KEYS.map(k => [k, 0])), nature: NATURE_NAMES[randInt(25)], ability: opts[randInt(opts.length)] || null,
+    moves: shuffle(pool).slice(0, 4) };
+}
+// Campaign copy: an exact copy of a finished campaign Pokémon (the original is never touched). Not ready yet (no IVs) → null.
+function exCopy(mon, from) {
+  if (!mon?.ivs || !mon.species) return null;
+  return { ...exBase(mon.species, mon.level, lineOfSpecies(mon.finalName || mon.species)), final: mon.final, finalName: mon.finalName, gender: mon.gender || rollGender(mon.final),
+    shiny: !!mon.shiny, source: 'copy', copiedFrom: from || null, ivs: { ...mon.ivs }, evs: { ...(mon.evs || {}) }, nature: mon.nature || 'Hardy',
+    ability: mon.ability, abilitySlot: mon.abilitySlot || null, moves: [...(mon.moves || [])], tms: [...(mon.tms || [])], ppBonus: { ...(mon.ppBonus || {}) } };
+}
+// A battle unit for an exhibition team (same stats and set-up as a campaign Pokémon, on that team)
+function exUnit(teamId, mon) {
+  const u = unitFromMon(teamId, mon);
+  return Object.assign(u, { id: teamId + '_' + mon.uid, side: teamId, owner: teamId, revealed: true });
+}
+
 function newUnit(base) {
   return { status: null, slp: 0, tox: 0, stages: Object.fromEntries(STAGE_KEYS.map(k => [k, 0])), meter: 0, pos: null, out: false, fainted: false, kos: 0, ...base };
 }
