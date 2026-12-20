@@ -4302,6 +4302,65 @@ const missionLines = n => LINES_DATA.filter(l => l.mission === n);
 const benchKey = f => String(f).replace(/\W/g, '_');   // safe name for a Final inside a saved record
 const clone = o => JSON.parse(JSON.stringify(o));
 const isSelfMove = mv => ['self', 'field'].includes(shapeOf(mv).kind);
+// Who the computer plays. Campaign: the wild side whenever the Wild AI is On or Suggest (as before).
+// Exhibition: a Pokémon's own setting (u.ai) if it has one, else its team's (team.ai); Computer unless set to You.
+const aiPlays = (b, u, wildAI) => !!u && (b.teams ? (u.ai ?? teamOf(b, u.side)?.ai ?? true) : (u.side === 'w' && wildAI !== 'off'));
+// Sending a Pokémon in to fill a "needs" slot (after a faint or a switch move). Returns it; it still needs a hex if it has none.
+function sendInFromNeed(nb, i, id) {
+  const u = nb.units[id], need = nb.needs[i]; u.out = true; u.meter = 0; u.revealed = true;
+  nb.needs = nb.needs.filter((_, j) => j !== i);
+  if (need?.hex) {   // coming in after a switch move: same hex, and Baton Pass / Shed Tail hand things over
+    u.pos = nb.noMap ? 'table' : need.hex; blog(nb, `${u.name} came in.`);
+    if (need.pass?.v) { const pt = need.pass.v.powerTrick; Object.assign(vol(u), { ...need.pass.v, powerTrick: false }); if (pt) { keepStats(u); [u.stats.atk, u.stats.def] = [u.stats.def, u.stats.atk]; u.v.powerTrick = true; } }   // Baton Pass carries Power Trick's swap
+    if (need.pass?.stages) u.stages = { ...need.pass.stages };
+    note(nb, { k: 'in', to: u.id, sw: true }); if (nb.started) enterField(nb, u); applyHealingWish(nb, u);
+    return u;
+  }
+  if (nb.started && fieldUnits(nb).some(x => x.id !== u.id && x.meter > 0)) u.waitOne = true;   // a newcomer can't take the very next turn
+  if (nb.noMap) { u.pos = 'table'; blog(nb, `${u.name} was sent out.`); if (nb.started) { enterField(nb, u); applyHealingWish(nb, u); } }
+  return u;
+}
+// Putting a Pokémon on a hex (placement before the battle or after a faint)
+function placeUnit(nb, u, key) {
+  u.pos = key; blog(nb, `${u.name} was sent out.`);
+  if (nb.started) { enterField(nb, u); applyHealingWish(nb, u); triggerTiles(nb, u, [key]); }   // a hazard tile where it's placed triggers (Jack, Oct 30 2026)
+}
+// Where the computer places its Pokémon: its team's start hexes if the map has them, else next to teammates already out,
+// else (battle running) as far from foes as possible, else any open hex.
+function aiPlaceHex(b, mis, u) {
+  const open = openHexes(b, mis); if (!open.length) return null;
+  const zone = (mis.teamStarts?.[u.side] || []).filter(k => open.includes(k));
+  const mates = fieldUnits(b).filter(x => x.side === u.side && x.pos && x.pos !== 'table'), foesOut = fieldUnits(b).filter(x => x.side !== u.side && x.pos && x.pos !== 'table');
+  const near = (h, xs) => Math.min(...xs.map(x => hexDistance(h, x.pos)));
+  const pool = zone.length ? zone : open;
+  if (mates.length) return [...pool].sort((p, q) => near(p, mates) - near(q, mates) || (foesOut.length ? near(q, foesOut) - near(p, foesOut) : 0))[0];
+  if (foesOut.length) return [...pool].sort((p, q) => near(q, foesOut) - near(p, foesOut))[0];
+  return pool[randInt(pool.length)];
+}
+// RKS System / Multitype: the computer picks the type most of its damaging moves share (its first type if none)
+function aiTypePick(u) {
+  const n = {}; for (const m of (u.moves || []).map(getMove).filter(m => m && m.category !== 'Status' && m.type && m.type !== 'Normal')) n[m.type] = (n[m.type] || 0) + 1;
+  return Object.entries(n).sort((p, q) => q[1] - p[1])[0]?.[0] || u.types?.[0] || 'Normal';
+}
+// Exhibition: one housekeeping step for a computer team (before-battle pick, send-out, placement). Changes nb; true if it did something.
+function aiHousekeeping(nb, mis) {
+  if (!nb.teams || nb.over) return false;
+  const pick = pendingPicks(nb).find(u => aiPlays(nb, u));
+  if (pick) {
+    if (needsTypePick(pick)) { pick.typePick = aiTypePick(pick); pick.types = [pick.typePick]; blog(nb, `${pick.name} is ${pick.typePick} type this battle.`); }
+    else { pick.harvestMode = 'hp'; blog(nb, `${pick.name}'s Harvest is set to heal HP this battle.`); }
+    return true;
+  }
+  const i = (nb.needs || []).findIndex(n => Object.values(nb.units).some(u => u.side === n.side && u.owner === n.owner && !u.out && !u.fainted && aiPlays(nb, u)));
+  if (i >= 0) {
+    const n = nb.needs[i], avail = Object.values(nb.units).filter(u => u.side === n.side && u.owner === n.owner && !u.out && !u.fainted && aiPlays(nb, u));
+    const u = avail.sort((p, q) => q.hp / q.maxHp - p.hp / p.maxHp)[0];   // the healthiest one on the bench
+    sendInFromNeed(nb, i, u.id); return true;
+  }
+  const pl = needsPlacement(nb).find(u => aiPlays(nb, u));
+  if (pl) { const h = aiPlaceHex(nb, mis, pl); if (!h) return false; placeUnit(nb, pl, h); return true; }
+  return false;
+}
 let AI_CACHE = {}, AI_RUN = null;   // the Wild AI's plan for the current step, and the step it last played
 const METER_PREV = {};   // last drawn meter widths, so the bars can animate to the new ones
 let BUI = {};   // what this screen is in the middle of (placing a token, choosing a move…); reset on every screen change
@@ -4474,7 +4533,7 @@ function missionSetupPlayer(el, ctx) {
 function battleView(el, ctx) {
   const { c, mis, cid, misNum, viewer } = ctx;
   const b = mis.battle, isDM = viewer === 'dm';
-  const mode = c.settings?.dice || 'physical';
+  const mode = b.teams && b.turn && aiPlays(b, b.units[b.turn.id]) ? 'auto' : (c.settings?.dice || 'physical');   // exhibition: the computer's Pokémon roll instantly
   const save = nb => DB.update(MISSION(cid, misNum), { battle: nb }).catch(saveErr);
   const settle = nb => { if (!nb.turn && !blocked(nb)) startTurn(nb); return nb; };
   const controls = u => u && (isDM || (u.side === 'p' && u.owner === viewer));
@@ -4502,8 +4561,7 @@ function battleView(el, ctx) {
     tap = key => {
       const ok = u.side === 'w' ? openHexes(b, mis).includes(key) : lit.has(key);
       if (!ok) return toast('Not an allowed hex');
-      const nb = clone(b); nb.units[u.id].pos = key; blog(nb, `${u.name} was sent out.`);
-      if (nb.started) { enterField(nb, nb.units[u.id]); applyHealingWish(nb, nb.units[u.id]); triggerTiles(nb, nb.units[u.id], [key]); }   // a hazard tile where it's placed triggers (Jack, Oct 30 2026)
+      const nb = clone(b); placeUnit(nb, nb.units[u.id], key);
       BUI.place = null; save(settle(nb));
     };
   } else if (!b.noMap && (b.choices || []).some(ch => ch.kind === 'debris' && controls(b.units[ch.id]))) {   // Toxic Debris: tap the tiles
@@ -4567,14 +4625,18 @@ function battleView(el, ctx) {
   const bench = isDM ? units.filter(u => u.side === 'w' && !u.out && !u.fainted) : [];
 
   // Wild AI (DM's screen only): work out this step's plan; Suggest shows it with Accept, On plays it
-  const aiMode = c.settings?.wildAI || 'off';
+  const aiMode = b.teams ? 'on' : (c.settings?.wildAI || 'off');   // exhibition: computer teams always play themselves
   let aiPanel = '', aiDo = null, aiManual = false;
   if (isDM && aiMode === 'on' && b.started && !b.over) {   // the Wild AI answers its own Pokémon's ability choices (Gluttony: heal)
-    const i = (b.choices || []).findIndex(ch => b.units[ch.id]?.side === 'w' && ch.kind !== 'catch' && ch.kind !== 'ko');   // the DM always picks catches and KOs
+    const i = (b.choices || []).findIndex(ch => aiPlays(b, b.units[ch.id], aiMode) && ch.kind !== 'catch' && ch.kind !== 'ko');   // the DM always picks catches and KOs
     if (i >= 0 && AI_RUN !== 'choice' + (b.log || []).length) { AI_RUN = 'choice' + (b.log || []).length; const ch = b.choices[i], k = choiceOptions(b, ch)[0]?.key || '';
       setTimeout(() => { const nb = clone(b); resolveChoice(nb, i, k); save(settle(nb)); }, 400); }
   }
-  if (isDM && aiMode !== 'off' && turnU && turnU.side === 'w' && myTurn && b.started && !blocked(b) && !BUI.switching && !BUI.move) {
+  if (isDM && b.teams && !b.over && AI_RUN !== 'house' + (b.log || []).length + '|' + (b.needs || []).length + '|' + needsPlacement(b).length + '|' + pendingPicks(b).length) {   // exhibition: computer teams send out, place and pick for themselves
+    const nb = clone(b);
+    if (aiHousekeeping(nb, mis)) { AI_RUN = 'house' + (b.log || []).length + '|' + (b.needs || []).length + '|' + needsPlacement(b).length + '|' + pendingPicks(b).length; setTimeout(() => save(settle(nb)), 400); }
+  }
+  if (isDM && aiMode !== 'off' && turnU && aiPlays(b, turnU, aiMode) && myTurn && b.started && !blocked(b) && !BUI.switching && !BUI.move) {
     const style = b.aiStyle || 'simple', t = b.turn, key = `${t.id}|${(b.log || []).length}|${t.step}|${t.roll || 0}`;
     const tag = `${turnU.name} (AI ${AI_STYLE[style]})`;
     if (AI_CACHE.key !== key) {
@@ -4712,7 +4774,7 @@ function battleView(el, ctx) {
   const order = upcoming(b, 7).map(id => b.units[id]).filter(Boolean);
   const unitRow = u => `<div class="unitrow ${u.fainted ? 'fainted' : ''} ${b.turn?.id === u.id ? 'now' : ''}" ${isDM ? `data-edit="${u.id}"` : ''}>
       <span class="ring" style="border-color:${ringOf(u)}">${monImg(u.name, u.shiny, 'spr xs')}</span>
-      <div style="flex:1;min-width:0"><div><b>${esc(u.name)}</b>${genderSym(u.gender)} <span class="muted" style="font-size:.85rem">Lv ${u.level}${u.side === 'p' ? ' · ' + esc(b.names?.[u.owner] || '') : ''}${!u.out && !u.fainted ? ' · bench' : ''}${u.kos ? ` · ${u.kos} KO` : ''}</span> ${statusChip(u)} ${stageChips(u)} ${volChips(b, u)}</div>
+      <div style="flex:1;min-width:0"><div><b>${esc(u.name)}</b>${genderSym(u.gender)} <span class="muted" style="font-size:.85rem">Lv ${u.level}${u.side === 'p' ? ' · ' + esc(b.names?.[u.owner] || '') : ''}${!u.out && !u.fainted ? ' · bench' : ''}${u.kos ? ` · ${u.kos} KO` : ''}</span>${b.teams && isDM ? ` <button class="chip ${aiPlays(b, u) ? 'on' : ''}" data-unitai="${u.id}" title="Who plays this Pokémon">${aiPlays(b, u) ? '🤖' : '🎮'}</button>` : ''} ${statusChip(u)} ${stageChips(u)} ${volChips(b, u)}</div>
         <div class="abil">${abilityHidden(b, u, isDM) ? '<span class="muted">Ability: ?</span>' : `${esc(abil(b, u) || u.ability || '')}${(u.ab?.now && u.ab.now !== u.ability) ? ` <span class="muted">(was ${esc(u.ability)})</span>` : ''} ${abilityTag(abil(b, u) || u.ability)}`}${(isDM || (u.side === 'p' && u.owner === viewer)) && u.illusion ? ` <span class="pill warn">Really ${esc(u.realName)} (Illusion)</span>` : ''} <span class="muted" style="font-size:.8rem">${shownTypes(u, isDM).join(' / ')}</span></div>${hpBar(u)}</div></div>`;
   // Turn meters: each Pokémon's meter filling toward its Order number (the one acting shows full)
   const meterOf = u => { const ord = tierOf(u, b).order; return b.turn?.id === u.id ? { ord, val: ord, pct: 100 } : { ord, val: Math.min(u.meter, ord), pct: Math.min(100, 100 * u.meter / ord) }; };
@@ -4738,10 +4800,12 @@ function battleView(el, ctx) {
     <div class="card o-log"><h2>Battle log</h2><div class="log">${logHTML(b)}</div>
       <div class="muted" style="font-size:.8rem;margin-top:8px">Abilities and moves tagged "Not automated" are applied by hand (DM: tap a Pokémon to edit it).</div></div>
     ${last ? `<details class="card o-last"><summary><b>${esc(last.who)}</b> used <b>${esc(last.move)}</b> — damage details</summary><div class="muted" style="font-size:.9rem;margin-top:8px">${last.lines.map(esc).join('<br>') || 'No damage roll.'}</div></details>` : ''}
+    ${b.teams ? `<div class="grid o-units">${b.teams.map(t => { const tu = units.filter(u => u.side === t.id), on = t.ai ?? true;
+      return `<div class="card stack" style="--gap:6px"><div class="row"><span class="sw" style="background:${esc(t.color || 'var(--accent)')}"></span><h2 style="margin:0">${esc(t.name)}</h2><div class="spacer"></div>${isDM ? `<button class="chip ${on ? 'on' : ''}" data-teamai="${esc(t.id)}" title="Who plays this team">${on ? '🤖 Computer' : '🎮 You'}</button>` : ''}</div>${tu.map(unitRow).join('')}</div>`; }).join('')}</div>` : `
     <div class="grid o-units">
       <div class="card stack" style="--gap:6px"><h2 style="margin:0">Players</h2>${units.filter(u => u.side === 'p').map(unitRow).join('')}</div>
       <div class="card stack" style="--gap:6px"><h2 style="margin:0">Wild</h2>${shownWild.map(unitRow).join('') || '<div class="muted">None revealed yet.</div>'}</div>
-    </div>
+    </div>`}
     ${isDM ? `<div class="row o-dm">${!b.started ? `<button class="btn primary" data-act="startturns">▶ Start turns</button>` : ''}<div class="spacer"></div>
       <button class="btn small ghost" data-act="restart">↺ Restart mission</button>
       ${b.over ? `<button class="btn primary" data-act="finish">Finish mission ▶</button>` : `<button class="btn small ghost" data-act="endbattle">End battle</button>`}</div>` : ''}
@@ -4769,17 +4833,8 @@ function battleView(el, ctx) {
     save(settle(nb));
   });
   $$('[data-unit]', x => {
-    const nb = clone(b), u = nb.units[x.dataset.unit], need = nb.needs[+x.dataset.need]; u.out = true; u.meter = 0; u.revealed = true;
-    nb.needs = nb.needs.filter((_, i) => i !== +x.dataset.need);
-    if (need?.hex) {   // coming in after a switch move: same hex, and Baton Pass / Shed Tail hand things over
-      u.pos = nb.noMap ? 'table' : need.hex; blog(nb, `${u.name} came in.`);
-      if (need.pass?.v) { const pt = need.pass.v.powerTrick; Object.assign(vol(u), { ...need.pass.v, powerTrick: false }); if (pt) { keepStats(u); [u.stats.atk, u.stats.def] = [u.stats.def, u.stats.atk]; u.v.powerTrick = true; } }   // Baton Pass carries Power Trick's swap
-      if (need.pass?.stages) u.stages = { ...need.pass.stages };
-      note(nb, { k: 'in', to: u.id, sw: true }); if (nb.started) enterField(nb, u); applyHealingWish(nb, u);
-      return save(settle(nb));
-    }
-    markNewcomer(nb, u);
-    if (nb.noMap) { u.pos = 'table'; blog(nb, `${u.name} was sent out.`); if (nb.started) { enterField(nb, u); applyHealingWish(nb, u); } } else BUI.place = u.id;
+    const nb = clone(b), u = sendInFromNeed(nb, +x.dataset.need, x.dataset.unit);
+    if (!u.pos) BUI.place = u.id;
     save(settle(nb));
   });
   $$('[data-tpick]', x => { const nb = clone(b), u = nb.units[x.dataset.tpick]; u.typePick = x.dataset.t; u.types = [u.typePick]; blog(nb, u.side === 'w' ? `${u.name} is ${u.typePick} type this battle.` : `${u.name}'s ${u.ability}: it is ${u.typePick} type this battle.`); save(settle(nb)); });
@@ -4800,6 +4855,9 @@ function battleView(el, ctx) {
     BUI = {}; save(finishTurnSafe(nb));
   });
   $$('[data-edit]', x => editUnitModal(ctx, x.dataset.edit));
+  // Exhibition: You / Computer for a whole team (clears each Pokémon's own setting) or one Pokémon
+  $$('[data-teamai]', x => { const nb = clone(b), t = teamOf(nb, x.dataset.teamai); t.ai = !(t.ai ?? true); for (const u of Object.values(nb.units)) if (u.side === t.id) delete u.ai; blog(nb, `${t.name} is now played by ${t.ai ? 'the computer' : 'you'}.`); save(nb); });
+  el.querySelectorAll('[data-unitai]').forEach(x => x.onclick = e => { e.stopPropagation(); const nb = clone(b), u = nb.units[x.dataset.unitai]; u.ai = !aiPlays(nb, u); blog(nb, `${u.name} is now played by ${u.ai ? 'the computer' : 'you'}.`); save(nb); });
   $$('[data-act]', async x => {
     const a = x.dataset.act;
     if (a === 'back') { BUI.move = null; BUI.switching = false; BUI.targets = []; BUI.dir = null; BUI.allies = false; return ctx.redraw(); }
@@ -4807,7 +4865,7 @@ function battleView(el, ctx) {
     if (a === 'aiaccept') { if (aiDo) aiDo(); return; }
     if (a === 'switch') { BUI.switching = true; return ctx.redraw(); }
     if (a === 'startturns') {
-      if (!units.some(u => u.side === 'w' && onField(b, u))) return toast('Send out at least one wild Pokémon');
+      if (b.teams ? new Set(units.filter(u => onField(b, u)).map(u => u.side)).size < 2 : !units.some(u => u.side === 'w' && onField(b, u))) return toast(b.teams ? 'At least two teams need a Pokémon on the field' : 'Send out at least one wild Pokémon');
       if (needsPlacement(b).length) return toast('Place every Pokémon first');
       if (pendingPicks(b).length) return toast(`Waiting on before-battle picks: ${pendingPicks(b).map(u => u.name).join(', ')}`);
       const nb = clone(b); nb.started = true; blog(nb, 'The battle begins!');
@@ -5097,8 +5155,9 @@ function aiActPlan(b, mis, u, style, rnd = Math.random) {
 
 // Using a move: everything happens in runMove (move mechanics section); then the turn passes on.
 async function useMove(ctx, actorId, moveName, targetIds, opts = {}) {   // opts.auto: the Wild AI is playing (no confirm boxes)
-  const { c, mis, cid, misNum } = ctx, mode = c.settings?.dice || 'physical';
+  const { c, mis, cid, misNum } = ctx;
   const b = clone(mis.battle), u = b.units[actorId], base = getMove(moveName);
+  const mode = b.teams && aiPlays(b, u) ? 'auto' : (c.settings?.dice || 'physical');   // exhibition: the computer's Pokémon roll instantly
   if (!u || !base) return;
   const roll = async (title, dice) => { const r = await rollDice({ title, dice, mode }); if (!r) throw new Error('cancelled'); return r; };
   const env = { b, mis, roll, auto: !!opts.auto, lines: [], keepTurn: false };
