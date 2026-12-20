@@ -105,6 +105,7 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
 /* Map board */
 .board { width: 100%; height: auto; max-height: 72vh; background: var(--surface-2); border-radius: 12px; display: block; user-select: none; -webkit-user-select: none; touch-action: manipulation; }
 .bgrid { display: flex; flex-direction: column; gap: 14px; }
+.bgrid.ex .o-map { order: 0; }   /* exhibitions: the map stays at the top so it doesn't move while the match plays */
 .bgrid .bleft, .bgrid .bright { display: contents; }
 .o-field { order: 1; } .o-turn { order: 2; } .o-waits { order: 3; } .o-bench { order: 4; } .o-map { order: 5; } .o-order { order: 6; } .o-meters { order: 7; } .o-last { order: 8; } .o-units { order: 9; } .o-log { order: 10; } .o-dm { order: 11; }
 .o-turn:empty { display: none; }
@@ -122,6 +123,7 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
 .mapwrap .offarrow.left { left: 0; top: 50%; transform: translateY(-50%); } .mapwrap .offarrow.right { right: 0; top: 50%; transform: translateY(-50%); }
 .mapwrap .offarrow.up { top: 0; left: 50%; transform: translateX(-50%); } .mapwrap .offarrow.down { bottom: 0; left: 50%; transform: translateX(-50%); }
 .mapbar input { width: 58px; min-height: 36px; padding: 4px 6px; text-align: center; }
+.mapbar .icon-btn { width: 36px; height: 36px; min-height: 36px; }
 .mapbar .pan { display: inline-flex; gap: 4px; } .mapbar .pan .icon-btn { width: 36px; height: 36px; min-height: 36px; font-size: .8rem; }
 .mapbar .btn.small { min-height: 36px; padding: 0 10px; }
 .board.mini { height: 150px; aspect-ratio: auto !important; pointer-events: none; }
@@ -4960,10 +4962,11 @@ function battleView(el, ctx) {
   const ft = [fieldText(b), timersText(b), (b.hazards || []).length ? `Hazard tiles: ${(b.hazards || []).length}` : ''].filter(Boolean).join(' · ');
   // Layout (Nov 4 2026): wide screens get two columns — map + turn order on the left, the turn panel, log and the rest on the right.
   // Narrow screens keep one column in the old order (the two column boxes melt away and CSS "order" sets the sequence).
-  el.innerHTML = `<div class="bgrid">
+  const keptMap = el.querySelector('.o-map[data-keep]');   // the board from the last draw: reused, so a finger drag isn't cut off by the next update (Dec 20 2026)
+  el.innerHTML = `<div class="bgrid${b.teams ? ' ex' : ''}">
    <div class="bleft">
     ${ft ? `<div class="fieldbar o-field">${ft}</div>` : ''}
-    ${b.noMap ? '' : `<div class="o-map">${hint ? `<div class="hint">${esc(hint)}</div>` : ''}<svg class="board" id="bboard" data-view="battle"></svg></div>`}
+    ${b.noMap ? '' : `<div class="o-map" data-keep="1"><svg class="board" id="bboard" data-view="battle"></svg><div class="hint"${hint ? '' : ' hidden'}>${esc(hint)}</div></div>`}
     ${order.length && b.started && !b.over ? `<div class="row orderstrip o-order"><span class="muted">Up next:</span>${order.map((u, i) => `<span class="chip ${i === 0 ? 'on' : ''}"><span class="sw" style="background:${ringOf(u)}"></span>${esc(u.name)}</span>`).join('')}</div>
       <div class="meters card o-meters">${meterRows}</div>` : ''}
    </div>
@@ -4986,6 +4989,7 @@ function battleView(el, ctx) {
    </div>
   </div>`;
 
+  if (!b.noMap && keptMap) { const fresh = el.querySelector('.o-map'); if (fresh) { fresh.replaceWith(keptMap); const hn = keptMap.querySelector('.hint'); hn.textContent = hint; hn.hidden = !hint; } }
   if (!b.noMap) renderBoard(el.querySelector('#bboard'), {
     cells: mis.cells, blocked: mis.blocked, starts: mis.starts, wilds: mis.wilds, reach: lit, aim,
     selected: turnU?.pos && turnU.pos !== 'table' ? turnU.pos : null,
@@ -6146,7 +6150,7 @@ function autoView() {
 }
 const currentView = () => { const s = savedView(); return s ? (s.all ? null : s) : autoView(); };
 function mapWindow(svg, o, m) {
-  ensureMapBar(ensureWrap(svg), svg); svg._win = null;
+  ensureMapBar(ensureWrap(svg), svg); svg._win = null; svg._full = { cols: Math.ceil(m.vw / m.W), rows: Math.ceil(m.vh / (1.5 * m.S)) };
   const v = currentView(); if (!v || !v.cols || !v.rows) return null;
   const w = Math.min(m.vw, v.cols * m.W + m.W), h = Math.min(m.vh, v.rows * 1.5 * m.S + m.S * 1.4);
   if (w >= m.vw && h >= m.vh) return null;   // the whole map already fits
@@ -6172,6 +6176,7 @@ function wireDrag(svg) {   // drag / swipe to pan; a tiny movement still counts 
   svg.addEventListener('pointermove', e => {
     if (!st) return; const dx = e.clientX - st.x, dy = e.clientY - st.y;
     if (!st.moved && Math.hypot(dx, dy) < 8) return;
+    if (!st.moved) { try { svg.setPointerCapture(e.pointerId); } catch {} }
     st.moved = true; const m = svg._win, k = m.w / Math.max(1, svg.clientWidth), p = MAP_PAN[svg.dataset.view];
     p.cx = Math.max(m.minX + m.w / 2, Math.min(m.minX + m.vw - m.w / 2, st.cx - dx * k)); p.cy = Math.max(m.minY + m.h / 2, Math.min(m.minY + m.vh - m.h / 2, st.cy - dy * k));
     svg.setAttribute('viewBox', `${p.cx - m.w / 2} ${p.cy - m.h / 2} ${m.w} ${m.h}`);
@@ -6205,7 +6210,7 @@ function ensureMapBar(wrap, svg) {
   if (wrap.nextElementSibling?.classList?.contains('mapbar')) return refreshMapBar(wrap.nextElementSibling);
   const bar = document.createElement('div'); bar.className = 'mapbar';
   bar.innerHTML = `<span class="muted">View</span><input type="number" min="0" max="99" data-mv="cols" aria-label="Width in hexes"><span>×</span><input type="number" min="0" max="99" data-mv="rows" aria-label="Height in hexes">
-    <button class="btn small ghost" data-mv="all" title="Show the whole map">All</button><button class="btn small ghost" data-mv="auto" title="The best size for this screen">Fit</button>
+    <button class="icon-btn" data-mvzoom="out" aria-label="Zoom out" title="Zoom out">−</button><button class="icon-btn" data-mvzoom="in" aria-label="Zoom in" title="Zoom in">＋</button><button class="btn small ghost" data-mv="all" title="Show the whole map">All</button><button class="btn small ghost" data-mv="auto" title="The best size for this screen">Fit</button>
     <span class="spacer"></span><span class="pan"><button class="icon-btn" data-mvpan="left" aria-label="Pan left">◀</button><button class="icon-btn" data-mvpan="up" aria-label="Pan up">▲</button><button class="icon-btn" data-mvpan="down" aria-label="Pan down">▼</button><button class="icon-btn" data-mvpan="right" aria-label="Pan right">▶</button></span>`;
   wrap.parentNode.insertBefore(bar, wrap.nextSibling);
   const set = () => { const c = parseInt(bar.querySelector('[data-mv="cols"]').value) || 0, r = parseInt(bar.querySelector('[data-mv="rows"]').value) || 0; saveView(c && r ? { cols: c, rows: r } : { all: true }); svg._again?.(); refreshMapBar(bar); };
@@ -6213,6 +6218,12 @@ function ensureMapBar(wrap, svg) {
   bar.querySelector('[data-mv="all"]').onclick = () => { saveView({ all: true }); svg._again?.(); refreshMapBar(bar); };
   bar.querySelector('[data-mv="auto"]').onclick = () => { saveView(null); svg._again?.(); refreshMapBar(bar); };
   bar.querySelectorAll('[data-mvpan]').forEach(x => x.onclick = () => panWindow(svg, x.dataset.mvpan));
+  // Zoom: each tap shows about 1.4× fewer (＋) or more (−) hexes across; zooming out past the whole map shows it all
+  bar.querySelectorAll('[data-mvzoom]').forEach(x => x.onclick = () => {
+    const full = svg._full || { cols: 12, rows: 9 }, v = currentView() || { cols: full.cols, rows: full.rows }, f = x.dataset.mvzoom === 'in' ? 1 / 1.4 : 1.4;
+    const cols = Math.min(full.cols, Math.max(3, Math.round(v.cols * f))), rows = Math.min(full.rows, Math.max(3, Math.round(v.rows * f)));
+    saveView(cols >= full.cols && rows >= full.rows ? { all: true } : { cols, rows }); svg._again?.(); refreshMapBar(bar);
+  });
   refreshMapBar(bar);
 }
 function refreshMapBar(bar) {
