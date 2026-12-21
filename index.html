@@ -1863,12 +1863,13 @@ function faint(b, v, killer) {
       if (!direct) { by.kos = (by.kos || 0) + 1; b.kos = [...(b.kos || []), { by: by.id, victim: v.id, indirect: true }]; }
       b.teamKOs = { ...(b.teamKOs || {}), [by.side]: (b.teamKOs?.[by.side] || 0) + 1 };
     }
-    if (b.over) return;
-    const revived = exSpendLife(b, v);   // lives: it comes back instead of staying down
+    const revived = !b.over && exSpendLife(b, v);   // lives: it comes back instead of staying down
     const alive = sidesOf(b).filter(sd => Object.values(b.units).some(u => u.side === sd && !u.fainted));
     if (!alive.includes(v.side) && !(b.outOrder || []).some(o => o.side === v.side)) { blog(b, `${sideName(b, v)} has no Pokémon left.`); b.outOrder = [...(b.outOrder || []), { side: v.side, at: b.turnsTaken || 0 }]; }   // knocked out this turn (same turn = tied place)
+    if (b.over) return;   // (a team wiped out on the same turn the battle ended is still recorded above)
     const goal = b.ends?.kos; if (goal && by && by.side !== v.side && (b.teamKOs?.[by.side] || 0) >= goal) return exEnd(b, by.side, 'kos');
     if (!revived && alive.length <= 1) return exEnd(b, alive[0] || null, 'last');
+    if (b.ends?.outs && (b.outOrder || []).length >= b.ends.outs) return exEnd(b, null, 'out');   // Elimination: stop once enough teams are out
     return;
   }
   const wildLeft = Object.values(b.units).some(u => u.side === 'w' && !u.fainted);
@@ -1901,7 +1902,7 @@ function exEnd(b, winner, why) {
   b.over = 'teams'; b.winner = winner; b.endReason = why; b.placing = exPlacing(b, winner);
   const name = winner ? sideLabel(b, winner) : null;
   blog(b, why === 'turns' ? `Turn limit reached (${b.ends?.turns} turns per Pokémon). ${name ? `${name} wins with ${b.byHp ? 'the most HP left (KOs were tied)' : 'the most KOs'}!` : 'It\'s a draw.'}`
-    : why === 'kos' ? `${name} reached ${b.ends?.kos} KOs and wins!` : why === 'dm' ? (name ? `${name} wins (most KOs when it ended).` : 'It ends in a draw.') : name ? `${name} wins!` : 'No one is left standing — a draw.');
+    : why === 'out' ? `${(b.outOrder || []).map(o => sideLabel(b, o.side)).join(' and ')} ${(b.outOrder || []).length === 1 ? 'is' : 'are'} out! ${exAlive(b).length} teams go on.` : why === 'kos' ? `${name} reached ${b.ends?.kos} KOs and wins!` : why === 'dm' ? (name ? `${name} wins (most KOs when it ended).` : 'It ends in a draw.') : name ? `${name} wins!` : 'No one is left standing — a draw.');
 }
 function exTurnLimitCheck(b) {   // before each new turn
   if (!b.teams || b.over || !b.ends?.turns || exAvgTurns(b) < b.ends.turns) return false;
@@ -4894,7 +4895,7 @@ function battleView(el, ctx) {
 
   // Turn panel for whoever controls the acting Pokémon
   let turnHTML = '';
-  if (b.over) turnHTML = `<div class="banner ok"><b>${b.over === 'players' ? 'Victory!' : b.over === 'wild' ? 'The wild Pokémon won.' : b.over === 'teams' ? (b.winner ? `${esc(sideLabel(b, b.winner))} wins!` : 'Draw.') + ({ turns: ' (turn limit — most KOs)', kos: ` (first to ${b.ends?.kos} KOs)`, dm: ' (ended early)' }[b.endReason] || '') + ` · ${exAvgTurns(b).toFixed(1)} turns per Pokémon` : 'Battle ended by the DM.'}</b> ${b.teams ? (ctx.leagueId ? 'The result goes into the league.' : 'Tap Rematch to play again, or Back to setup.') : isDM ? 'Tap Finish mission when ready.' : 'Waiting for the DM to finish the mission.'}</div>`;
+  if (b.over) turnHTML = `<div class="banner ok"><b>${b.over === 'players' ? 'Victory!' : b.over === 'wild' ? 'The wild Pokémon won.' : b.over === 'teams' ? (b.endReason === 'out' ? `${esc((b.outOrder || []).map(o => sideLabel(b, o.side)).join(' and '))} ${(b.outOrder || []).length === 1 ? 'is' : 'are'} out!` : b.winner ? `${esc(sideLabel(b, b.winner))} wins!` : 'Draw.') + ({ turns: ' (turn limit — most KOs)', kos: ` (first to ${b.ends?.kos} KOs)`, dm: ' (ended early)' }[b.endReason] || '') + ` · ${exAvgTurns(b).toFixed(1)} turns per Pokémon` : 'Battle ended by the DM.'}</b> ${b.teams ? (ctx.leagueId ? 'The result goes into the league.' : 'Tap Rematch to play again, or Back to setup.') : isDM ? 'Tap Finish mission when ready.' : 'Waiting for the DM to finish the mission.'}</div>`;
   else if (!b.started) turnHTML = `<div class="banner warn">${isDM ? 'Send out wild Pokémon from the bench and place everyone, then tap <b>Start turns</b>.' : 'Place your Pokémon on a start hex. The DM starts the turns.'}</div>`;
   else if (!turnU) turnHTML = `<div class="muted">Waiting…</div>`;
   else if (!myTurn) turnHTML = `<div class="turnnow"><span class="sw" style="background:${ringOf(turnU)}"></span><b>${esc(turnU.name)}</b>&nbsp;is up (${esc(sideName(b, turnU))}).</div>`;
@@ -5882,7 +5883,7 @@ function exBuildBattle(ex) {
   return { units, init: shuffle(Object.keys(units)), teams: teams.map(t => ({ id: t.id, name: t.name, color: t.color, ai: t.ai ?? true })), names: {}, aiStyle: ex.settings?.aiStyle || 'smart',
     noMap: false, started: false, over: null, turn: null, needs: [], log: [`Exhibition: ${teams.map(t => t.name).join(' vs ')}.`], kos: [], catches: [], choices: [], seenAb: {},
     timers: [], hazards: [], grid: { cells: map.cells || [], blocked: map.blocked || [] },
-    ends: { turns: +ex.settings?.turnLimit || 0, kos: +ex.settings?.koLimit || 0 }, turnsTaken: 0, teamKOs: {},
+    ends: { turns: +ex.settings?.turnLimit || 0, kos: +ex.settings?.koLimit || 0, outs: +ex.settings?.outTeams || 0 }, turnsTaken: 0, teamKOs: {},
     lives: { mode: ln ? lm : 'none', n: ln }, teamLives: lm === 'team' && ln ? Object.fromEntries(teams.map(t => [t.id, ln])) : {} };
 }
 
@@ -5891,7 +5892,9 @@ function exBuildBattle(ex) {
 // Matches are made a round at a time: when every match in the current round has a result, the next round is made from them.
 // Results come from the battle's finishing places (b.placing). Standings: a W against every team you finished above, an L
 // against every team above you, ½ each for a shared place; ranked by win share (W + ½D) ÷ games, then KO difference.
-const LG_FORMATS = { single: 'Single elimination', double: 'Double elimination', roundrobin: 'Round robin', groups: 'Groups + knockout', elim: 'Elimination battles', season: 'Season + playoffs' };
+const LG_FORMATS = { single: 'Single elimination', double: 'Double elimination', roundrobin: 'Round robin', groups: 'Groups + knockout', elimination: 'Elimination', elim: 'Heats', season: 'Season + playoffs' };
+// Elimination (Jack, Dec 20 2026): every team still in on one map; the battle stops once N teams are out (all teams knocked out on that
+// same turn go too); the rest start a fresh battle; until one is left. Heats: random battles of about k, the bottom Y of each are cut.
 const lgId = () => 'm' + Date.now().toString(36) + randInt(1e9).toString(36);
 const lgTeam = (lg, id) => (lg.teams || []).find(t => t.id === id);
 // Seeding order for a bracket of P slots (1 v P, 2 v P-1 … kept apart so the top seeds meet last)
@@ -5928,9 +5931,9 @@ function lgStandings(lg, matches) {
 const lgWinner = m => m.result && Object.entries(m.result.placing).filter(([, p]) => p === 1).map(([id]) => id);
 // Match result from a finished battle: places, KOs for and against
 function lgResultFromBattle(b) {
-  const placing = { ...(b.placing || {}) }, kos = { ...(b.teamKOs || {}) }, against = {};
+  const placing = b.over === 'teams' ? exPlacing(b, b.winner) : { ...(b.placing || {}) }, kos = { ...(b.teamKOs || {}) }, against = {}, out = (b.outOrder || []).map(o => o.side);
   for (const k of b.kos || []) { const v = b.units[k.victim], by = b.units[k.by]; if (v && by && by.side !== v.side) against[v.side] = (against[v.side] || 0) + 1; }
-  return { placing, kos, against };
+  return { placing, kos, against, out };
 }
 // Start: make the first round (or the whole schedule for round robin / season)
 function lgInit(lg) {
@@ -5944,7 +5947,7 @@ function lgInit(lg) {
     groups.forEach((gr, gi) => lgRoundRobin(gr, Math.max(1, +o.rrTimes || 1)).forEach((pairs, r) => pairs.forEach(p => lg.matches.push(lgNewMatch(lg, 'group', r + 1, p, { group: gi })))));
   }
   else if (lg.format === 'season') lgSeasonRounds(lg, ids);
-  else if (lg.format === 'single' || lg.format === 'double' || lg.format === 'elim') lgBracketStart(lg, 'main', ids, lg.format);
+  else if (['single', 'double', 'elim', 'elimination'].includes(lg.format)) lgBracketStart(lg, 'main', ids, lg.format);
   return lg;
 }
 // Season: a set number of battles per team. Head to head with "round robin" picked: every pair N times; otherwise random
@@ -5990,7 +5993,10 @@ function lgBracketRound(lg) {
       for (let i = 0; i < list.length / 2; i++) add([list[i], list[list.length - 1 - i]], { bracket: tag }); };   // best left v worst left
     if (W.length >= 2) pairUp(W, 'W'); else if (W.length === 1) add([W[0]], { bye: true, bracket: 'W', result: { placing: { [W[0]]: 1 } } });
     if (L.length >= 2) pairUp(L, 'L'); else if (L.length === 1 && W.length >= 2) add([L[0]], { bye: true, bracket: 'L', result: { placing: { [L[0]]: 1 } } });
-  } else {   // elimination battles: battles of about k; the bottom Y of each are out (at least one goes through)
+  } else if (ko.kind === 'elimination') {   // everyone still in, one battle; it stops once N are out (never all of them)
+    const N = Math.max(1, +o.outPerBattle || 1);
+    add(alive, alive.length === 2 ? { final: true, outs: 1 } : { outs: Math.min(N, alive.length - 1) });
+  } else {   // heats: battles of about k; the bottom Y of each are out (at least one goes through)
     if (alive.length <= k) { add(alive, { final: true }); return; }
     const Y = Math.max(1, +o.elimOut || 1);
     lgSplit(shuffle([...alive]), k).forEach(g => add(g, { cut: Math.min(Y, g.length - 1) }));
@@ -6020,6 +6026,12 @@ function lgAdvance(lg) {
   for (const m of done) {
     if (m.bye || m.void) continue;
     const pl = m.result.placing, order2 = [...m.teams].sort((p, q) => pl[p] - pl[q]);
+    if (ko.kind === 'elimination') {   // the teams knocked out go; if it ended another way first, the bottom places make up the number (a tie at the line goes too)
+      let gone = (m.result.out || []).filter(id => m.teams.includes(id));
+      if (gone.length < m.outs) { const line = pl[order2[m.teams.length - m.outs]]; gone = order2.filter(id => pl[id] >= line); }
+      if (gone.length >= m.teams.length) gone = order2.filter(id => pl[id] > 1);
+      for (const id of gone) ko.out.push(id); continue;
+    }
     if (ko.kind === 'elim' && !m.final) { const cutAt = m.teams.length - m.cut; for (const id of order2.slice(cutAt)) ko.out.push(id); }
     else if (m.final && ko.kind === 'elim') { for (const id of order2.slice(1)) ko.out.push(id); }
     else { const loser = order2[1]; ko.losses[loser] = (ko.losses[loser] || 0) + 1; if (ko.kind === 'single' || ko.losses[loser] >= 2) ko.out.push(loser); }
@@ -6037,8 +6049,8 @@ function lgFinishStage(lg, champ) { lg.champion = champ; }
 function lgRecord(lg, matchId, result) {
   const m = lg.matches.find(x => x.id === matchId); if (!m || m.result) return lg;
   const winners = Object.entries(result.placing).filter(([, p]) => p === 1).map(([id]) => id);
-  const knockout = (lg.ko && m.stage === lg.ko.stage) && (lg.ko.kind !== 'elim' || m.final);
-  if (knockout && winners.length !== 1) { m.result = { ...result, replay: true }; m.void = true; lg.matches.push(lgNewMatch(lg, m.stage, m.round, [...m.teams], { slot: m.slot, bracket: m.bracket, final: m.final, cut: m.cut, replayOf: m.id })); return lg; }
+  const knockout = (lg.ko && m.stage === lg.ko.stage) && (lg.ko.kind === 'elimination' ? (m.final || (result.out || []).length >= m.teams.length) : (lg.ko.kind !== 'elim' || m.final));
+  if (knockout && (lg.ko.kind === 'elimination' && !m.final ? (result.out || []).length >= m.teams.length : winners.length !== 1)) { m.result = { ...result, replay: true }; m.void = true; lg.matches.push(lgNewMatch(lg, m.stage, m.round, [...m.teams], { slot: m.slot, bracket: m.bracket, final: m.final, cut: m.cut, outs: m.outs, replayOf: m.id })); return lg; }
   if (lg.ko && m.stage === lg.ko.stage && lg.ko.kind === 'elim' && !m.final) {   // break ties that straddle the cut with a coin flip
     const order2 = [...m.teams].sort((p, q) => result.placing[p] - result.placing[q] || (Math.random() - .5)), placing = {};
     order2.forEach((id, i) => { placing[id] = i + 1; }); result = { ...result, placing, flipped: true };
@@ -6251,18 +6263,20 @@ function screenExhibition(id) {
     return `<div class="card stack"><h2 style="margin:0">Season / tournament</h2>
       <div><div class="muted" style="margin-bottom:6px">Format</div>${fmtSeg('lgfmt', f, Object.keys(LG_FORMATS))}</div>
       <div class="two">
-        ${H2H.includes(f) ? `<div class="muted">Head to head (2 teams per battle).</div>` : num('perBattle', 'Teams per battle', k, 2, 32)}
+        ${H2H.includes(f) ? `<div class="muted">Head to head (2 teams per battle).</div>` : f === 'elimination' ? num('outPerBattle', 'Teams out per battle', o.outPerBattle || 1, 1, 31) : num('perBattle', f === 'elim' ? 'Teams per heat' : 'Teams per battle', k, 2, 32)}
         <div><div class="muted" style="margin-bottom:6px">Rosters</div>${seg([['locked', 'Locked once it starts'], ['editable', 'Editable between matches']], ex.rosterMode || 'locked', 'lgroster')}</div>
       </div>
       <div class="two">
         ${f === 'roundrobin' || f === 'groups' || (f === 'season' && k === 2 && o.seasonSchedule === 'rr') ? num('rrTimes', 'Times each pair meets', o.rrTimes || 1, 1, 10) : ''}
         ${f === 'groups' ? num('groupSize', 'Teams per group', o.groupSize || 4, 2, 32) + num('groupAdvance', 'Advance from each group', o.groupAdvance || 2, 1, 16) : ''}
-        ${f === 'elim' || (f === 'season' && o.playoffFormat === 'elim') ? num('elimOut', 'Teams out per battle', o.elimOut || 1, 1, 31) : ''}
+        ${f === 'elim' || (f === 'season' && o.playoffFormat === 'elim') ? num('elimOut', 'Teams cut from each heat', o.elimOut || 1, 1, 31) : ''}
+        ${f === 'season' && o.playoffFormat === 'elimination' ? num('outPerBattle', 'Teams out per battle', o.outPerBattle || 1, 1, 31) : ''}
         ${f === 'season' && k === 2 ? `<div><div class="muted" style="margin-bottom:6px">Schedule</div>${seg([['rr', 'Round robin'], ['random', 'Random opponents']], o.seasonSchedule || 'rr', 'lgsched')}</div>` : ''}
         ${f === 'season' && (k > 2 || o.seasonSchedule === 'random') ? num('seasonGames', 'Battles per team', o.seasonGames || 6, 1, 99) : ''}
         ${f === 'season' ? num('playoffTeams', 'Teams in the playoffs (0 = none)', o.playoffTeams ?? 4, 0, 64) : ''}
       </div>
-      ${f === 'season' && (o.playoffTeams ?? 4) >= 2 ? `<div><div class="muted" style="margin-bottom:6px">Playoff format</div>${fmtSeg('lgpo', o.playoffFormat || 'single', ['single', 'double', 'roundrobin', 'elim'])}</div>` : ''}
+      ${f === 'season' && (o.playoffTeams ?? 4) >= 2 ? `<div><div class="muted" style="margin-bottom:6px">Playoff format</div>${fmtSeg('lgpo', o.playoffFormat || 'single', ['single', 'double', 'roundrobin', 'elimination', 'elim'])}</div>` : ''}
+      ${f === 'elimination' ? `<div class="muted" style="font-size:.85rem">Every team still in plays on one map. The battle stops as soon as ${o.outPerBattle > 1 ? `${o.outPerBattle} teams are` : 'a team is'} knocked out (teams knocked out on that same turn go too); the rest start a fresh battle, until one is left.</div>` : f === 'elim' ? `<div class="muted" style="font-size:.85rem">Teams are split into random heats of about the size you set; the bottom of each heat is cut, until one is left.</div>` : ''}
       <div class="muted" style="font-size:.8rem">Standings: a win against every team you finish above, a loss against every team above you, ½ for a shared place. A drawn knockout match is played again.</div>
     </div>`;
   };
@@ -6275,7 +6289,8 @@ function screenExhibition(id) {
   };
   const startLeague = ready => {
     const f = ex.format || 'single', k = H2H.includes(f) ? 2 : Math.max(2, +ex.perBattle || 2), o = ex.opts || {};
-    if (f === 'elim' && (+o.elimOut || 1) >= k) return toast('Teams out per battle must be fewer than teams per battle');
+    if (f === 'elim' && (+o.elimOut || 1) >= k) return toast('Teams cut from each heat must be fewer than teams per heat');
+    if (f === 'elimination' && (+o.outPerBattle || 1) >= ready.length) return toast('Teams out per battle must be fewer than the number of teams');
     if (f === 'season' && (+o.playoffTeams || 0) > ready.length) return toast(`Only ${ready.length} teams — lower the playoff spots`);
     const lg = lgInit({ format: f, perBattle: k, opts: o, teams: ready.map(t => ({ id: t.id, name: t.name })) });
     if (!confirm(`Start ${LG_FORMATS[f]} with ${ready.length} teams? ${ex.rosterMode === 'editable' ? 'Rosters can still be changed between matches.' : 'Rosters are locked from here on.'}`)) return;
@@ -6290,7 +6305,7 @@ function screenExhibition(id) {
     const teams = m.teams.map(tid => clone((ex.teams || []).find(t => t.id === tid))).filter(Boolean);
     try {
       const xid = await DB.add('exhibitions', exPack({ name: `${ex.name} · ${matchTitle(m)}`, phase: 'setup', leagueId: id, matchId: m.id, rosterMode: ex.rosterMode || 'locked',
-        settings: clone(ex.settings || {}), teams, map: ex.lastMap || ex.map }));
+        settings: { ...clone(ex.settings || {}), outTeams: m.outs && !m.final ? m.outs : 0 }, teams, map: ex.lastMap || ex.map }));
       m.exId = xid; await upd({ league: lg }); go('#/x/' + xid);
     } catch (e) { saveErr(e); }
   };
@@ -6306,8 +6321,8 @@ function screenExhibition(id) {
     const rounds = stages.map(sg => { const ms = lg.matches.filter(m => m.stage === sg), rs = [...new Set(ms.map(m => m.round))].sort((p, q) => q - p);   // newest round first
       return rs.map(r => `<div class="card stack" style="--gap:6px"><h3 style="margin:0">${esc(matchTitle({ stage: sg, round: r, group: ms.find(m => m.round === r)?.group }).replace(/ · Round/, ' · Round'))}</h3>
         ${ms.filter(m => m.round === r).map(m => { const pl = m.result?.placing || {}, order = [...m.teams].sort((p, q) => (pl[p] || 99) - (pl[q] || 99));
-          return `<div class="row" style="gap:6px;align-items:center">${order.map(tid => chip(tid, m.bye ? 0 : pl[tid], m.cut && pl[tid] > m.teams.length - m.cut)).join('<span class="muted">vs</span>')}
-            <span class="spacer"></span><span class="muted" style="font-size:.85rem">${m.bye ? 'bye' : m.void ? 'draw — replayed' : m.result ? (m.final ? 'final' : m.cut ? `bottom ${m.cut} out` : 'played') : m.exId ? 'in progress' : 'to play'}</span>
+          return `<div class="row" style="gap:6px;align-items:center">${order.map(tid => chip(tid, m.bye ? 0 : pl[tid], (m.cut && pl[tid] > m.teams.length - m.cut) || (m.outs && !m.final && (m.result?.out || []).includes(tid)))).join('<span class="muted">vs</span>')}
+            <span class="spacer"></span><span class="muted" style="font-size:.85rem">${m.bye ? 'bye' : m.void ? 'draw — replayed' : m.result ? (m.final ? 'final' : m.cut ? `bottom ${m.cut} out` : m.outs ? `${(m.result.out || []).length || m.outs} out` : 'played') : m.exId ? 'in progress' : 'to play'}</span>
             ${m.exId && !m.bye ? `<button class="btn small ${m.result ? 'ghost' : 'primary'}" data-lgplay="${m.id}">${m.result ? 'View' : 'Open'}</button>` : !m.result && !m.bye ? `<button class="btn small primary" data-lgplay="${m.id}">Play</button>` : ''}</div>`; }).join('')}</div>`).join(''); }).reverse().join('');
     app.innerHTML = `<div class="row" style="margin-bottom:12px"><button class="btn small ghost" onclick="go('#/x')">◀ Exhibitions</button><div class="spacer"></div>
         <button class="btn small ghost" id="lgReset">Start over</button><button class="btn small ghost" id="lgDel">Delete</button></div>
