@@ -2813,6 +2813,14 @@ function moveBlockedWhy(b, u, name, ignorePP) {
   if (name === 'Last Resort') { const others = (u.moves || []).filter(m => m !== 'Last Resort'); if (!others.length || others.some(m => !(v.used || []).includes(m))) return 'use its other moves first'; }
   return '';
 }
+// Exhibition rule (Jack, Dec 20 2026): a move that boosts the user's own stats, or a recovery move, needs a foe on the field
+// within 3 hexes — no more boosting safely in a far corner. Campaigns don't use it (yet). Returns why it's locked, or ''.
+const EX_SETUP_MORE = new Set(['Belly Drum', 'Acupressure', 'Stockpile', 'Focus Energy', 'Recover', 'Roost', 'Slack Off', 'Soft-Boiled', 'Milk Drink', 'Moonlight', 'Morning Sun', 'Synthesis', 'Shore Up', 'Rest', 'Wish', 'Heal Order', 'Swallow', 'Life Dew', 'Lunar Blessing', 'Jungle Healing', 'Ingrain', 'Aqua Ring']);
+const isSetupMove = (u, mv) => !!mv && mv.category === 'Status' && (EX_SETUP_MORE.has(mv.name) || Object.values(mv.fx?.user || {}).some(v => v > 0) || (mv.name === 'Curse' && !(u.types || []).includes('Ghost')));
+function exSetupWhy(b, u, name) {
+  if (!b?.teams || !u?.pos || u.pos === 'table' || !isSetupMove(u, getMove(name))) return '';
+  return foes(b, u).some(f => f.pos && f.pos !== 'table' && hexDistance(u.pos, f.pos) <= 3) ? '' : 'needs a foe within 3 hexes';
+}
 const usableMoves = (b, u) => {
   const f = forcedMove(b, u); if (f) return [f];
   const ms = (u.moves || []).filter(m => !moveBlockedWhy(b, u, m));
@@ -4940,7 +4948,7 @@ function battleView(el, ctx) {
         const list = sleepy ? (turnU.moves || []).filter(m => ['Snore', 'Sleep Talk'].includes(m)) : forced ? [forced] : struggling ? ['Struggle'] : (turnU.moves || []);
         const noSwitch = sleepy || t.bonus || turnU.v?.charging || turnU.v?.locked;
         const forcedWhy = struggling ? `${turnU.name} has no move it can use — it must Struggle (typeless, loses 1/4 of its max HP).` : sleepy ? `${turnU.name} is asleep — it can only use Snore or Sleep Talk.` : t.bonus ? 'Instruct: it uses its last move again (no walking).' : turnU.v?.charging ? `It finishes ${forced} now.` : turnU.v?.locked ? `It's locked into ${forced}.` : turnU.v?.encore ? `Encore: it must use ${forced}.` : '';
-        body = `${locked ? `<div class="muted">Gorilla Tactics: locked into ${esc(locked)} until it switches out.</div>` : ''}${forcedWhy ? `<div class="muted">${esc(forcedWhy)}</div>` : ''}<div class="movegrid">${list.filter(m => !locked || m === locked).map(m => { const why = forced || struggling ? '' : moveBlockedWhy(b, turnU, m); return `<button class="opt ${why ? 'locked' : ''}" data-move="${esc(m)}" ${why ? 'disabled' : ''}>${moveCardHTML(m, ppPill(turnU, m) + (why ? `<span class="pill">🔒 ${esc(why)}</span>` : chips(m)))}</button>`; }).join('')}</div>
+        body = `${locked ? `<div class="muted">Gorilla Tactics: locked into ${esc(locked)} until it switches out.</div>` : ''}${forcedWhy ? `<div class="muted">${esc(forcedWhy)}</div>` : ''}<div class="movegrid">${list.filter(m => !locked || m === locked).map(m => { const why = forced || struggling ? '' : moveBlockedWhy(b, turnU, m) || exSetupWhy(b, turnU, m); return `<button class="opt ${why ? 'locked' : ''}" data-move="${esc(m)}" ${why ? 'disabled' : ''}>${moveCardHTML(m, ppPill(turnU, m) + (why ? `<span class="pill">🔒 ${esc(why)}</span>` : chips(m)))}</button>`; }).join('')}</div>
           <div class="row">${noSwitch ? '' : trap ? `<span class="muted">Can't switch: ${esc(trap)}</span>` : `<button class="btn" data-act="switch">⇄ Switch</button>`}<div class="spacer"></div><button class="btn ghost" data-act="skip">End turn without a move</button></div>`;
       }
     }
@@ -5154,7 +5162,7 @@ function stepsFrom(mis, from) {   // walking steps from a hex to every hex (arou
   return dist;
 }
 const actOrder = b => { const o = upcoming(b, 12); return id => { const i = o.indexOf(id); return i < 0 ? 99 : i; }; };
-const movesOf = (u, b) => (b ? usableMoves(b, u) : (u.moves || [])).map(getMove).filter(Boolean);
+const movesOf = (u, b) => (b ? usableMoves(b, u).filter(m => !exSetupWhy(b, u, m)) : (u.moves || [])).map(getMove).filter(Boolean);   // the computer obeys the exhibition set-up rule too
 // Who a move could hit from hex h (as if the user stood there): enemies only, for picking targets.
 function hitsFrom(b, mis, u, mv, h) {
   const R = moveReach(b, mis, { ...u, pos: h }, mv);
