@@ -105,6 +105,7 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
 /* Map board */
 .board { width: 100%; height: auto; max-height: 72vh; background: var(--surface-2); border-radius: 12px; display: block; user-select: none; -webkit-user-select: none; touch-action: manipulation; }
 .bgrid { display: flex; flex-direction: column; gap: 14px; }
+.lgt { width: 100%; border-collapse: collapse; font-size: .92rem; } .lgt th, .lgt td { padding: 6px 4px; text-align: left; border-bottom: 1px solid var(--line); } .lgt th { color: var(--muted); font-weight: 600; }
 .bgrid.ex .o-map { order: 0; }   /* exhibitions: the map stays at the top so it doesn't move while the match plays */
 .bgrid .bleft, .bgrid .bright { display: contents; }
 .o-field { order: 1; } .o-turn { order: 2; } .o-waits { order: 3; } .o-bench { order: 4; } .o-map { order: 5; } .o-order { order: 6; } .o-meters { order: 7; } .o-last { order: 8; } .o-units { order: 9; } .o-log { order: 10; } .o-dm { order: 11; }
@@ -4893,7 +4894,7 @@ function battleView(el, ctx) {
 
   // Turn panel for whoever controls the acting Pokémon
   let turnHTML = '';
-  if (b.over) turnHTML = `<div class="banner ok"><b>${b.over === 'players' ? 'Victory!' : b.over === 'wild' ? 'The wild Pokémon won.' : b.over === 'teams' ? (b.winner ? `${esc(sideLabel(b, b.winner))} wins!` : 'Draw.') + ({ turns: ' (turn limit — most KOs)', kos: ` (first to ${b.ends?.kos} KOs)`, dm: ' (ended early)' }[b.endReason] || '') + ` · ${exAvgTurns(b).toFixed(1)} turns per Pokémon` : 'Battle ended by the DM.'}</b> ${b.teams ? 'Tap Rematch to play again, or Back to setup.' : isDM ? 'Tap Finish mission when ready.' : 'Waiting for the DM to finish the mission.'}</div>`;
+  if (b.over) turnHTML = `<div class="banner ok"><b>${b.over === 'players' ? 'Victory!' : b.over === 'wild' ? 'The wild Pokémon won.' : b.over === 'teams' ? (b.winner ? `${esc(sideLabel(b, b.winner))} wins!` : 'Draw.') + ({ turns: ' (turn limit — most KOs)', kos: ` (first to ${b.ends?.kos} KOs)`, dm: ' (ended early)' }[b.endReason] || '') + ` · ${exAvgTurns(b).toFixed(1)} turns per Pokémon` : 'Battle ended by the DM.'}</b> ${b.teams ? (ctx.leagueId ? 'The result goes into the league.' : 'Tap Rematch to play again, or Back to setup.') : isDM ? 'Tap Finish mission when ready.' : 'Waiting for the DM to finish the mission.'}</div>`;
   else if (!b.started) turnHTML = `<div class="banner warn">${isDM ? 'Send out wild Pokémon from the bench and place everyone, then tap <b>Start turns</b>.' : 'Place your Pokémon on a start hex. The DM starts the turns.'}</div>`;
   else if (!turnU) turnHTML = `<div class="muted">Waiting…</div>`;
   else if (!myTurn) turnHTML = `<div class="turnnow"><span class="sw" style="background:${ringOf(turnU)}"></span><b>${esc(turnU.name)}</b>&nbsp;is up (${esc(sideName(b, turnU))}).</div>`;
@@ -5023,7 +5024,7 @@ function battleView(el, ctx) {
       <div class="card stack" style="--gap:6px"><h2 style="margin:0">Wild</h2>${shownWild.map(unitRow).join('') || '<div class="muted">None revealed yet.</div>'}</div>
     </div>`}
     ${isDM ? `<div class="row o-dm">${!b.started ? `<button class="btn primary" data-act="startturns">▶ Start turns</button>` : ''}<div class="spacer"></div>
-      ${b.teams ? `<button class="btn small ghost" data-act="exsetup">↺ Back to setup</button>${b.over ? `<button class="btn primary" data-act="exrematch">Rematch ▶</button>` : `<button class="btn small ghost" data-act="endbattle">End battle</button>`}` : `<button class="btn small ghost" data-act="restart">↺ Restart mission</button>
+      ${b.teams ? (ctx.leagueId ? `${b.over ? `<button class="btn primary" data-act="exleague">Back to the league ▶</button>` : `<button class="btn small ghost" data-act="exsetup">↺ Back to setup</button><button class="btn small ghost" data-act="endbattle">End battle</button>`}` : `<button class="btn small ghost" data-act="exsetup">↺ Back to setup</button>${b.over ? `<button class="btn primary" data-act="exrematch">Rematch ▶</button>` : `<button class="btn small ghost" data-act="endbattle">End battle</button>`}`) : `<button class="btn small ghost" data-act="restart">↺ Restart mission</button>
       ${b.over ? `<button class="btn primary" data-act="finish">Finish mission ▶</button>` : `<button class="btn small ghost" data-act="endbattle">End battle</button>`}`}</div>` : ''}
    </div>
   </div>`;
@@ -5093,6 +5094,7 @@ function battleView(el, ctx) {
       nb.over = 'dm'; nb.turn = null; blog(nb, 'The DM ended the battle.'); return save(nb); }
     if (a === 'exsetup') return ctx.exBack?.();
     if (a === 'exrematch') return ctx.exRematch?.();
+    if (a === 'exleague') return go('#/x/' + ctx.leagueId);
     if (a === 'finish') return finishMission(ctx);
     if (a === 'restart') return restartMission(ctx);
     if (a === 'skip') { const nb = clone(b); blog(nb, `${turnU.name} didn't use a move.`); BUI = {}; return save(finishTurnSafe(nb)); }
@@ -5806,7 +5808,8 @@ function route() {
 // A separate mode: any number of teams and Pokémon on a generated map, each team (or Pokémon) played by you or the computer.
 // Saved in its own Firebase area, exhibitions/{id}; it never reads or changes a campaign (copies are copies).
 const EX = id => 'exhibitions/' + id;
-const EX_PACKED = ['teams', 'map', 'battle'];
+const EX_PACKED = ['teams', 'map', 'battle', 'league', 'lastMap'];
+const DB_once = path => new Promise(res => { let stop = null, done = false; stop = DB.watchDoc(path, d => { if (done) return; done = true; res(d); setTimeout(() => stop?.()); }); });
 const exPack = patch => Object.fromEntries(Object.entries(patch).map(([k, v]) => EX_PACKED.includes(k) ? [k + 'Json', v === DB.DEL ? v : JSON.stringify(v)] : [k, v]));
 const exUnpack = d => { if (!d) return d; const o = { ...d }; for (const k of EX_PACKED) if (typeof d[k + 'Json'] === 'string') { try { o[k] = JSON.parse(d[k + 'Json']); } catch { o[k] = null; } } return o; };
 const EX_COLORS = [['Red', '#e53935'], ['Blue', '#1e88e5'], ['Green', '#43a047'], ['Yellow', '#fdd835'], ['Purple', '#8e24aa'], ['Orange', '#fb8c00'], ['Teal', '#00897b'], ['Pink', '#d81b60'], ['Brown', '#6d4c41'], ['Navy', '#3949ab'], ['Lime', '#7cb342'], ['Gray', '#757575']];
@@ -5974,10 +5977,10 @@ function lgBracketRound(lg) {
     if (ko.round === 1) {   // byes for the top seeds when the count isn't a power of two
       let P = 1; while (P < alive.length) P *= 2;
       const slots = lgSeedOrder(P).map(sd => alive[sd - 1] || null);
-      for (let i = 0; i < P; i += 2) { const a = slots[i], b2 = slots[i + 1]; if (a && b2) add([a, b2], { slot: i / 2 }); else add([a || b2], { slot: i / 2, bye: true, result: { placing: { [a || b2]: 1 } } }); }
+      for (let i = 0; i < P; i += 2) { const a = slots[i], b2 = slots[i + 1]; if (a && b2) add([a, b2], { slot: i / 2, ...(alive.length === 2 ? { final: true } : {}) }); else add([a || b2], { slot: i / 2, bye: true, result: { placing: { [a || b2]: 1 } } }); }
     } else {
       const prev = lg.matches.filter(m => m.stage === ko.stage && m.round === ko.round - 1 && !m.void).sort((p, q) => p.slot - q.slot);   // a replayed match counts once
-      for (let i = 0; i < prev.length; i += 2) { const a = lgWinner(prev[i])?.[0], b2 = prev[i + 1] && lgWinner(prev[i + 1])?.[0]; if (a && b2) add([a, b2], { slot: i / 2 }); else add([a || b2], { slot: i / 2, bye: true, result: { placing: { [a || b2]: 1 } } }); }
+      for (let i = 0; i < prev.length; i += 2) { const a = lgWinner(prev[i])?.[0], b2 = prev[i + 1] && lgWinner(prev[i + 1])?.[0]; if (a && b2) add([a, b2], { slot: i / 2, ...(alive.length === 2 ? { final: true } : {}) }); else add([a || b2], { slot: i / 2, bye: true, result: { placing: { [a || b2]: 1 } } }); }
     }
   } else if (ko.kind === 'double') {   // undefeated play undefeated, one-loss play one-loss; the last of each meet in the final
     const W = alive.filter(id => !ko.losses[id]), L = alive.filter(id => ko.losses[id] === 1);
@@ -6047,8 +6050,18 @@ const lgPlayable = lg => lg.matches.filter(m => !m.result && !m.void && m.teams.
 // ---- Exhibition list ----
 function screenExhibitions() {
   app.innerHTML = `<div class="row" style="margin-bottom:18px"><div><h1>Exhibitions</h1><div class="muted">Any number of teams on a big map. Nothing here touches your campaigns.</div></div>
-      <div class="spacer"></div><button class="btn ghost" onclick="go('#/')">◀ Campaigns</button><button class="btn primary" id="exNew">＋ New exhibition</button></div>
-    <div id="exList" class="grid"><div class="muted">Loading…</div></div>`;
+      <div class="spacer"></div><button class="btn ghost" onclick="go('#/')">◀ Campaigns</button><button class="btn" id="lgNew">＋ New season / tournament</button><button class="btn primary" id="exNew">＋ New exhibition</button></div>
+    <h2>Seasons & tournaments</h2><div id="lgList" class="grid" style="margin-bottom:22px"><div class="muted">Loading…</div></div>
+    <h2>Exhibitions</h2><div id="exList" class="grid"><div class="muted">Loading…</div></div>`;
+  document.getElementById('lgNew').onclick = async () => {
+    try {
+      const teams = [exNewTeam([])]; teams.push(exNewTeam(teams)); teams.push(exNewTeam(teams)); teams.push(exNewTeam(teams));
+      const id = await DB.add('exhibitions', exPack({ kind: 'league', name: 'Tournament', phase: 'setup', format: 'single', perBattle: 2, rosterMode: 'locked',
+        opts: { rrTimes: 1, groupSize: 4, groupAdvance: 2, elimOut: 1, seasonSchedule: 'rr', seasonGames: 6, playoffTeams: 4, playoffFormat: 'single' },
+        settings: { level: 50, out: 0, starts: 'zones', walls: 'some', dice: 'app', aiStyle: 'smart' }, teams, map: exGenMap(24, 16, 'some') }));
+      go('#/x/' + id);
+    } catch (e) { saveErr(e); }
+  };
   document.getElementById('exNew').onclick = async () => {
     try {
       const teams = [exNewTeam([])]; teams.push(exNewTeam(teams));
@@ -6057,7 +6070,14 @@ function screenExhibitions() {
     } catch (e) { saveErr(e); }
   };
   unwatch = DB.watchCol('exhibitions', list0 => {
-    const el = document.getElementById('exList'); if (!el) return; const list = list0.map(exUnpack);
+    const el = document.getElementById('exList'), lel = document.getElementById('lgList'); if (!el) return; const all = list0.map(exUnpack);
+    const newest = (a, b) => (b.createdAt?.seconds ?? b.createdAt ?? 0) - (a.createdAt?.seconds ?? a.createdAt ?? 0);
+    const leagues = all.filter(x => x.kind === 'league').sort(newest), list = all.filter(x => x.kind !== 'league' && !x.leagueId);
+    if (lel) lel.innerHTML = leagues.length ? leagues.map(x => { const lg = x.league || {}, champ = lg.champion && (x.teams || []).find(t => t.id === lg.champion);
+      return `<div class="card camp" onclick="go('#/x/${x.id}')"><h3>${esc(x.name || 'League')}</h3>
+        <div class="muted" style="font-size:.9rem">${esc(LG_FORMATS[x.format] || '')} · ${(x.teams || []).length} teams${(x.perBattle || 2) > 2 ? ` · ${x.perBattle} per battle` : ''}</div>
+        <div style="margin-top:6px">${x.phase === 'setup' ? '<span class="muted">Setting up</span>' : champ ? `🏆 <b>${esc(champ.name)}</b> are champions` : `${(lg.matches || []).filter(m => m.result && !m.bye && !m.void).length} of ${(lg.matches || []).filter(m => !m.bye && !m.void).length} battles played`}</div></div>`; }).join('')
+      : `<div class="card empty" style="grid-column:1/-1">None yet. Tap <b>New season / tournament</b>.</div>`;
     el.innerHTML = list.length ? list.sort((a, b) => (b.createdAt?.seconds ?? b.createdAt ?? 0) - (a.createdAt?.seconds ?? a.createdAt ?? 0)).map(x => `<div class="card camp" onclick="go('#/x/${x.id}')">
         <h3>${esc(x.name || 'Exhibition')}</h3>
         <div class="row" style="gap:6px">${(x.teams || []).map(t => `<span class="pill"><span class="sw" style="background:${esc(t.color)}"></span>${esc(t.name)} · ${(t.roster || []).length}</span>`).join('')}</div>
@@ -6074,6 +6094,7 @@ function screenExhibition(id) {
   const draw = () => {
     if (ex === undefined) { app.innerHTML = `<div class="card muted">Loading…</div>`; return; }
     if (!ex) { app.innerHTML = `<div class="card empty">Exhibition not found. <a href="#/x">Back</a></div>`; return; }
+    if (ex.kind === 'league' && ex.phase !== 'setup') return drawLeague();
     if (ex.phase === 'battle' && ex.battle) return drawBattle();
     drawSetup();
   };
@@ -6089,7 +6110,7 @@ function screenExhibition(id) {
     const mis = { cells: ex.map?.cells || [], blocked: ex.map?.blocked || [], starts: [], wilds: [], hazards: [], teamStarts, battle: ex.battle };
     const c = { settings: { dice: ex.settings?.dice || 'app', wildAI: 'off' }, players: [], colors: {}, takenFinals: [] };
     const ctx = { c, mis, cid: null, misNum: null, path, viewer: 'dm', redraw: () => drawBattle(),   // redraw = with the latest saved battle
-      paused, aiDelay: EX_SPEEDS[speed][1],
+      paused, aiDelay: EX_SPEEDS[speed][1], leagueId: ex.leagueId || null,
       exBack: () => { if (confirm('Back to setup? This battle is thrown away (the teams and map stay).')) upd({ phase: 'setup', battle: DB.DEL }); },
       exRematch: () => upd({ battle: exBuildBattle(ex) }) };
     const drawBattleArea = () => { const area = document.getElementById('exBattle'); if (area) battleView(area, ctx); };
@@ -6097,21 +6118,23 @@ function screenExhibition(id) {
   };
   const seg = (opts, cur, attr) => `<div class="seg">${opts.map(([v, l]) => `<button aria-pressed="${v === cur}" data-${attr}="${v}">${l}</button>`).join('')}</div>`;
   const drawSetup = () => {
+    const isLeague = ex.kind === 'league', isMatch = !!ex.leagueId, locked = isMatch && ex.rosterMode !== 'editable', fixedTeams = isMatch;
     const st = ex.settings || {}, teams = ex.teams || [], map = ex.map || exGenMap(24, 16, 'some');
     const zones = st.starts === 'ffa' ? {} : exZones(map, teams, t => exOutCount(ex, t));
     const total = teams.reduce((a, t) => a + (t.roster || []).length, 0);
     const monRow = (t, m, i) => `<div class="unitrow"><span class="ring" style="border-color:${esc(t.color)}">${monImg(m.species, m.shiny, 'spr xs')}</span>
       <div style="flex:1;min-width:0"><div><b>${esc(m.species)}</b>${genderSym(m.gender)} <span class="pill">${{ standard: 'Standard', smogon: 'Smogon', random: 'Random', copy: 'Copy' }[m.source] || ''}</span>${m.source === 'smogon' && m.build ? ` <span class="muted" style="font-size:.8rem">${esc(m.build)}</span>` : ''}${m.copiedFrom ? ` <span class="muted" style="font-size:.8rem">from ${esc(m.copiedFrom)}</span>` : ''}</div>
         <div class="muted" style="font-size:.85rem">${esc(m.nature || '')} · ${esc(lockedAbility(m.final) || m.ability || '')} · ${(m.moves || []).map(esc).join(', ')}</div></div>
-      <label class="row" style="gap:4px"><span class="muted">Lv</span><input type="number" min="1" max="100" value="${m.level}" data-mlv="${t.id}|${i}" style="width:64px"></label>
+      ${locked ? `<span class="muted">Lv ${m.level}</span>` : `<label class="row" style="gap:4px"><span class="muted">Lv</span><input type="number" min="1" max="100" value="${m.level}" data-mlv="${t.id}|${i}" style="width:64px"></label>`}
       ${m.source === 'smogon' ? (() => { const bs = BUILDS_DATA?.[m.final] || []; return bs.length > 1 ? `<select data-mbuild="${t.id}|${i}" style="max-width:120px">${bs.map((x, j) => `<option value="${j}" ${j === (m.buildIdx || 0) ? 'selected' : ''}>${esc(x.build || 'Build ' + (j + 1))}</option>`).join('')}</select>` : ''; })() : ''}
-      <button class="icon-btn" data-mdel="${t.id}|${i}" title="Remove">✕</button></div>`;
-    app.innerHTML = `<div class="row" style="margin-bottom:12px"><button class="btn small ghost" onclick="go('#/x')">◀ Exhibitions</button><div class="spacer"></div><button class="btn small ghost" id="exDel">Delete exhibition</button></div>
+      ${locked ? '' : `<button class="icon-btn" data-mdel="${t.id}|${i}" title="Remove">✕</button>`}</div>`;
+    app.innerHTML = `<div class="row" style="margin-bottom:12px">${isMatch ? `<button class="btn small ghost" onclick="go('#/x/${ex.leagueId}')">◀ Back to the league</button>` : `<button class="btn small ghost" onclick="go('#/x')">◀ Exhibitions</button>`}<div class="spacer"></div>${isMatch ? '' : `<button class="btn small ghost" id="exDel">Delete ${isLeague ? 'season / tournament' : 'exhibition'}</button>`}</div>
+    ${isMatch ? `<div class="banner warn"><b>${esc(ex.name)}</b> — ${locked ? 'rosters are locked for this league' : 'roster changes here carry over to the league'}. Pick this match's map, then start.</div>` : ''}
     <div class="stack">
       <div class="card stack">
         <label class="field"><span>Name</span><input type="text" id="exName" value="${esc(ex.name || '')}" maxlength="60"></label>
         <div class="two">
-          <div><div class="muted" style="margin-bottom:6px">Level for everyone</div><div class="row"><input type="number" id="exLv" min="1" max="100" value="${st.level || 50}" style="width:80px"><button class="btn small" id="exLvAll">Set everyone</button></div>
+          <div${locked ? ' hidden' : ''}><div class="muted" style="margin-bottom:6px">Level for everyone</div><div class="row"><input type="number" id="exLv" min="1" max="100" value="${st.level || 50}" style="width:80px"><button class="btn small" id="exLvAll">Set everyone</button></div>
             <div class="muted" style="font-size:.8rem;margin-top:4px">New Pokémon start at this level. Teams and single Pokémon can be changed below.</div></div>
           <div><div class="muted" style="margin-bottom:6px">Out at once (per team)</div><div class="row"><input type="number" id="exOut" min="0" max="999" value="${st.out || 0}" style="width:80px"><span class="muted">0 = the whole team</span></div></div>
         </div>
@@ -6133,8 +6156,9 @@ function screenExhibition(id) {
           </div>
           <div class="muted" style="font-size:.8rem">Turn limit: total turns ÷ Pokémon that have been on the field. When it's reached, the team with the most KOs wins (ties: most HP left).</div></div>
       </div>
+      ${isLeague ? leagueCard() : ''}
       <div class="card stack">
-        <div class="row"><h2 style="margin:0">Map</h2><div class="spacer"></div><span class="muted">${map.w} × ${map.h} · ${map.cells.length - (map.blocked || []).length} open hexes</span></div>
+        <div class="row"><h2 style="margin:0">${isLeague ? 'Map for the first match' : 'Map'}</h2><div class="spacer"></div><span class="muted">${map.w} × ${map.h} · ${map.cells.length - (map.blocked || []).length} open hexes</span></div>
         <div class="two">
           <label class="field"><span>Width (6–${EX_MAX.w})</span><input type="number" id="exW" min="6" max="${EX_MAX.w}" value="${map.w}"></label>
           <label class="field"><span>Height (6–${EX_MAX.h})</span><input type="number" id="exH" min="6" max="${EX_MAX.h}" value="${map.h}"></label>
@@ -6147,21 +6171,21 @@ function screenExhibition(id) {
         <svg class="board" id="exBoard" data-view="exsetup"></svg>
       </div>
       ${teams.map(t => `<div class="card stack">
-        <div class="row"><input type="color" value="${esc(t.color)}" data-tcolor="${t.id}" style="width:44px;height:40px;padding:0;border:none;background:none">
-          <input type="text" value="${esc(t.name)}" data-tname="${t.id}" maxlength="30" style="flex:1;min-width:120px">
+        <div class="row">${fixedTeams ? `<span class="sw" style="background:${esc(t.color)};width:22px;height:22px"></span><h2 style="margin:0;flex:1">${esc(t.name)}</h2>` : `<input type="color" value="${esc(t.color)}" data-tcolor="${t.id}" style="width:44px;height:40px;padding:0;border:none;background:none">
+          <input type="text" value="${esc(t.name)}" data-tname="${t.id}" maxlength="30" style="flex:1;min-width:120px">`}
           <button class="chip ${(t.ai ?? true) ? 'on' : ''}" data-tai="${t.id}">${(t.ai ?? true) ? '🤖 Computer' : '🎮 You'}</button>
-          ${teams.length > 2 ? `<button class="icon-btn" data-tdel="${t.id}" title="Remove team">✕</button>` : ''}</div>
-        <div class="row"><span class="muted">${(t.roster || []).length} Pokémon</span><div class="spacer"></div><input type="number" min="1" max="100" value="${st.level || 50}" data-tlvv="${t.id}" style="width:70px"><button class="btn small ghost" data-tlv="${t.id}">Set team level</button></div>
+          ${teams.length > 2 && !fixedTeams ? `<button class="icon-btn" data-tdel="${t.id}" title="Remove team">✕</button>` : ''}</div>
+        <div class="row"><span class="muted">${(t.roster || []).length} Pokémon</span><div class="spacer"></div>${locked ? '' : `<input type="number" min="1" max="100" value="${st.level || 50}" data-tlvv="${t.id}" style="width:70px"><button class="btn small ghost" data-tlv="${t.id}">Set team level</button>`}</div>
         ${(t.roster || []).map((m, i) => monRow(t, m, i)).join('') || '<div class="muted">No Pokémon yet.</div>'}
-        <div class="row" style="gap:6px">
+        ${locked ? '' : `<div class="row" style="gap:6px">
           <input type="text" list="exSpecies" placeholder="Species…" data-tsp="${t.id}" style="flex:1;min-width:140px">
           <button class="btn small" data-tadd="${t.id}" data-src="standard">+ Standard</button>
           <button class="btn small" data-tadd="${t.id}" data-src="smogon">+ Smogon</button>
         </div>
         <div class="row" style="gap:6px"><input type="number" min="1" max="99" value="1" data-trn="${t.id}" style="width:64px"><button class="btn small" data-trand="${t.id}">🎲 Add random</button>
-          <button class="btn small" data-tcopy="${t.id}">Copy from a campaign</button></div>
+          <button class="btn small" data-tcopy="${t.id}">Copy from a campaign</button></div>`}
       </div>`).join('')}
-      <div class="row"><button class="btn" id="exTeam">＋ Add team</button><div class="spacer"></div><span class="muted">${total} Pokémon on ${teams.length} teams</span><button class="btn primary" id="exStart">▶ Start battle</button></div>
+      <div class="row">${fixedTeams ? '' : '<button class="btn" id="exTeam">＋ Add team</button>'}<div class="spacer"></div><span class="muted">${total} Pokémon on ${teams.length} teams</span><button class="btn primary" id="exStart">▶ ${isLeague ? 'Start' : 'Start battle'}</button></div>
     </div>
     <datalist id="exSpecies">${exSpeciesList().map(n => `<option value="${esc(n)}">`).join('')}</datalist>`;
     renderBoard(document.getElementById('exBoard'), { cells: map.cells, blocked: map.blocked,
@@ -6170,8 +6194,9 @@ function screenExhibition(id) {
     const teamIdx = tid => teams.findIndex(t => t.id === tid);
     const withTeam = (tid, f) => { const ts = clone(teams), t = ts[teamIdx(tid)]; if (!t) return; f(t, ts); setTeams(ts); };
     const lvl = () => Math.max(1, Math.min(100, +$('exLv').value || st.level || 50));
-    $('exName').onchange = e => upd({ name: e.target.value.trim() || 'Exhibition' });
+    $('exName').onchange = e => upd({ name: e.target.value.trim() || (isLeague ? 'Tournament' : 'Exhibition') });
     $('exLv').onchange = () => upd({ 'settings.level': lvl() });
+    if (isLeague) wireLeagueCard($, each);
     $('exLvAll').onclick = () => { const L = lvl(); upd({ 'settings.level': L, teams: teams.map(t => ({ ...t, roster: (t.roster || []).map(m => exRelevel(m, L)) })) }); };
     $('exOut').onchange = e => upd({ 'settings.out': Math.max(0, +e.target.value || 0) });
     $('exTurns').onchange = e => upd({ 'settings.turnLimit': Math.max(0, +e.target.value || 0) });
@@ -6185,8 +6210,11 @@ function screenExhibition(id) {
     each('[data-exstarts]', b2 => b2.onclick = () => upd({ 'settings.starts': b2.dataset.exstarts }));
     const newMap = () => upd({ map: exGenMap(+$('exW').value || map.w, +$('exH').value || map.h, st.walls || 'some') });
     $('exMap').onclick = newMap; $('exW').onchange = newMap; $('exH').onchange = newMap;
-    $('exTeam').onclick = () => setTeams([...clone(teams), exNewTeam(teams)]);
-    $('exDel').onclick = async () => { if (!confirm(`Delete "${ex.name || 'Exhibition'}"? This can't be undone.`)) return; await DB.remove(path).catch(saveErr); go('#/x'); };
+    if ($('exTeam')) $('exTeam').onclick = () => setTeams([...clone(teams), exNewTeam(teams)]);
+    if ($('exDel')) $('exDel').onclick = async () => {
+      if (!confirm(`Delete "${ex.name || 'Exhibition'}"${isLeague ? ' and all of its matches' : ''}? This can't be undone.`)) return;
+      if (isLeague) for (const m of ex.league?.matches || []) if (m.exId) await DB.remove(EX(m.exId)).catch(() => {});
+      await DB.remove(path).catch(saveErr); go('#/x'); };
     each('[data-tname]', x => x.onchange = () => withTeam(x.dataset.tname, t => { t.name = x.value.trim() || t.name; }));
     each('[data-tcolor]', x => x.onchange = () => withTeam(x.dataset.tcolor, t => { t.color = x.value; }));
     each('[data-tai]', x => x.onclick = () => withTeam(x.dataset.tai, t => { t.ai = !(t.ai ?? true); }));
@@ -6208,10 +6236,109 @@ function screenExhibition(id) {
     $('exStart').onclick = () => {
       const ready = teams.filter(t => (t.roster || []).length);
       if (ready.length < 2) return toast('At least two teams need Pokémon');
+      if (isLeague) return startLeague(ready);
       const b = exBuildBattle(ex), open = map.cells.length - (map.blocked || []).length, out = Object.values(b.units).filter(u => u.out).length;
       if (out > open) return toast(`${out} Pokémon start out but the map has only ${open} open hexes — make the map bigger or lower "Out at once"`);
       upd({ phase: 'battle', battle: b });
     };
+  };
+  // ---- Season / tournament: the extra setup card, starting it, and the hub ----
+  const H2H = ['single', 'double', 'roundrobin', 'groups'];
+  const ordinal = n => { const sf = ['th', 'st', 'nd', 'rd'], v = n % 100; return n + (sf[(v - 20) % 10] || sf[v] || sf[0]); };   // these are always head to head
+  const leagueCard = () => {
+    const f = ex.format || 'single', o = ex.opts || {}, k = H2H.includes(f) ? 2 : Math.max(2, +ex.perBattle || 2), num = (id2, label, val, min = 1, max = 99) => `<label class="field"><span>${label}</span><input type="number" data-lgo="${id2}" min="${min}" max="${max}" value="${val}"></label>`;
+    const fmtSeg = (attr, cur, list) => seg(list.map(x => [x, LG_FORMATS[x]]), cur, attr);
+    return `<div class="card stack"><h2 style="margin:0">Season / tournament</h2>
+      <div><div class="muted" style="margin-bottom:6px">Format</div>${fmtSeg('lgfmt', f, Object.keys(LG_FORMATS))}</div>
+      <div class="two">
+        ${H2H.includes(f) ? `<div class="muted">Head to head (2 teams per battle).</div>` : num('perBattle', 'Teams per battle', k, 2, 32)}
+        <div><div class="muted" style="margin-bottom:6px">Rosters</div>${seg([['locked', 'Locked once it starts'], ['editable', 'Editable between matches']], ex.rosterMode || 'locked', 'lgroster')}</div>
+      </div>
+      <div class="two">
+        ${f === 'roundrobin' || f === 'groups' || (f === 'season' && k === 2 && o.seasonSchedule === 'rr') ? num('rrTimes', 'Times each pair meets', o.rrTimes || 1, 1, 10) : ''}
+        ${f === 'groups' ? num('groupSize', 'Teams per group', o.groupSize || 4, 2, 32) + num('groupAdvance', 'Advance from each group', o.groupAdvance || 2, 1, 16) : ''}
+        ${f === 'elim' || (f === 'season' && o.playoffFormat === 'elim') ? num('elimOut', 'Teams out per battle', o.elimOut || 1, 1, 31) : ''}
+        ${f === 'season' && k === 2 ? `<div><div class="muted" style="margin-bottom:6px">Schedule</div>${seg([['rr', 'Round robin'], ['random', 'Random opponents']], o.seasonSchedule || 'rr', 'lgsched')}</div>` : ''}
+        ${f === 'season' && (k > 2 || o.seasonSchedule === 'random') ? num('seasonGames', 'Battles per team', o.seasonGames || 6, 1, 99) : ''}
+        ${f === 'season' ? num('playoffTeams', 'Teams in the playoffs (0 = none)', o.playoffTeams ?? 4, 0, 64) : ''}
+      </div>
+      ${f === 'season' && (o.playoffTeams ?? 4) >= 2 ? `<div><div class="muted" style="margin-bottom:6px">Playoff format</div>${fmtSeg('lgpo', o.playoffFormat || 'single', ['single', 'double', 'roundrobin', 'elim'])}</div>` : ''}
+      <div class="muted" style="font-size:.8rem">Standings: a win against every team you finish above, a loss against every team above you, ½ for a shared place. A drawn knockout match is played again.</div>
+    </div>`;
+  };
+  const wireLeagueCard = ($, each) => {
+    each('[data-lgfmt]', x => x.onclick = () => upd({ format: x.dataset.lgfmt }));
+    each('[data-lgroster]', x => x.onclick = () => upd({ rosterMode: x.dataset.lgroster }));
+    each('[data-lgsched]', x => x.onclick = () => upd({ 'opts.seasonSchedule': x.dataset.lgsched }));
+    each('[data-lgpo]', x => x.onclick = () => upd({ 'opts.playoffFormat': x.dataset.lgpo }));
+    each('[data-lgo]', x => x.onchange = () => { const v = Math.max(+x.min || 0, Math.min(+x.max || 99, +x.value || 0)); upd(x.dataset.lgo === 'perBattle' ? { perBattle: v } : { ['opts.' + x.dataset.lgo]: v }); });
+  };
+  const startLeague = ready => {
+    const f = ex.format || 'single', k = H2H.includes(f) ? 2 : Math.max(2, +ex.perBattle || 2), o = ex.opts || {};
+    if (f === 'elim' && (+o.elimOut || 1) >= k) return toast('Teams out per battle must be fewer than teams per battle');
+    if (f === 'season' && (+o.playoffTeams || 0) > ready.length) return toast(`Only ${ready.length} teams — lower the playoff spots`);
+    const lg = lgInit({ format: f, perBattle: k, opts: o, teams: ready.map(t => ({ id: t.id, name: t.name })) });
+    if (!confirm(`Start ${LG_FORMATS[f]} with ${ready.length} teams? ${ex.rosterMode === 'editable' ? 'Rosters can still be changed between matches.' : 'Rosters are locked from here on.'}`)) return;
+    upd({ phase: 'running', perBattle: k, teams: ready, league: lg, lastMap: ex.map });
+  };
+  const stageName = m => ({ season: 'Season', playoff: 'Playoffs', group: `Group ${String.fromCharCode(65 + (m.group || 0))}`, knockout: 'Knockout' }[m.stage] || '');
+  const matchTitle = m => `${stageName(m) ? stageName(m) + ' · ' : ''}Round ${m.round}${m.final ? ' · Final' : ''}${m.bracket === 'L' ? ' · one-loss bracket' : m.bracket === 'W' ? ' · unbeaten bracket' : ''}${m.replayOf ? ' · replay' : ''}`;
+  // Play a match: its own exhibition (copies of the teams), made the first time; you pick its map there
+  const playMatch = async mid => {
+    const lg = clone(ex.league), m = lg.matches.find(x => x.id === mid); if (!m) return;
+    if (m.exId) return go('#/x/' + m.exId);
+    const teams = m.teams.map(tid => clone((ex.teams || []).find(t => t.id === tid))).filter(Boolean);
+    try {
+      const xid = await DB.add('exhibitions', exPack({ name: `${ex.name} · ${matchTitle(m)}`, phase: 'setup', leagueId: id, matchId: m.id, rosterMode: ex.rosterMode || 'locked',
+        settings: clone(ex.settings || {}), teams, map: ex.lastMap || ex.map }));
+      m.exId = xid; await upd({ league: lg }); go('#/x/' + xid);
+    } catch (e) { saveErr(e); }
+  };
+  const drawLeague = () => {
+    const lg = ex.league || { matches: [] }, teamOfId = tid => (ex.teams || []).find(t => t.id === tid) || { name: '?', color: '#999' };
+    const chip = (tid, place, cut) => { const t = teamOfId(tid); return `<span class="pill" style="${place === 1 ? 'font-weight:800;' : ''}${cut ? 'opacity:.55;' : ''}"><span class="sw" style="background:${esc(t.color)}"></span>${esc(t.name)}${place ? ` · ${ordinal(place)}` : ''}</span>`; };
+    const table = (rows, title) => `<div class="card stack" style="--gap:6px">${title ? `<h3 style="margin:0">${esc(title)}</h3>` : ''}<table class="lgt"><tr><th>#</th><th>Team</th><th>W</th><th>L</th><th>D</th><th>Win %</th><th>KOs</th><th>+/−</th></tr>
+      ${rows.map((r, i) => `<tr><td>${i + 1}</td><td>${chip(r.id)}</td><td>${r.w}</td><td>${r.l}</td><td>${r.d}</td><td>${(r.pct * 100).toFixed(0)}%</td><td>${r.kos}</td><td>${r.diff > 0 ? '+' : ''}${r.diff}</td></tr>`).join('') || '<tr><td colspan="8" class="muted">No results yet.</td></tr>'}</table></div>`;
+    const next = lgPlayable(lg), champ = lg.champion ? teamOfId(lg.champion) : null;
+    const tables = lg.groups ? lg.groups.map((g, gi) => table(lgStandings(lg, lg.matches.filter(m => m.group === gi)).concat(g.filter(tid => !lgStandings(lg, lg.matches.filter(m => m.group === gi)).some(r => r.id === tid)).map(tid => ({ id: tid, w: 0, l: 0, d: 0, pct: 0, kos: 0, diff: 0 }))), `Group ${String.fromCharCode(65 + gi)}`)).join('')
+      : table((rows => rows.concat((ex.teams || []).filter(t => !rows.some(r => r.id === t.id)).map(t => ({ id: t.id, w: 0, l: 0, d: 0, pct: 0, kos: 0, diff: 0 }))))(lgStandings(lg, lg.matches.filter(m => lg.format !== 'season' || m.stage === 'season'))), lg.format === 'season' ? 'Season standings' : 'Standings');
+    const stages = [...new Set(lg.matches.map(m => m.stage))];
+    const rounds = stages.map(sg => { const ms = lg.matches.filter(m => m.stage === sg), rs = [...new Set(ms.map(m => m.round))].sort((p, q) => q - p);   // newest round first
+      return rs.map(r => `<div class="card stack" style="--gap:6px"><h3 style="margin:0">${esc(matchTitle({ stage: sg, round: r, group: ms.find(m => m.round === r)?.group }).replace(/ · Round/, ' · Round'))}</h3>
+        ${ms.filter(m => m.round === r).map(m => { const pl = m.result?.placing || {}, order = [...m.teams].sort((p, q) => (pl[p] || 99) - (pl[q] || 99));
+          return `<div class="row" style="gap:6px;align-items:center">${order.map(tid => chip(tid, m.bye ? 0 : pl[tid], m.cut && pl[tid] > m.teams.length - m.cut)).join('<span class="muted">vs</span>')}
+            <span class="spacer"></span><span class="muted" style="font-size:.85rem">${m.bye ? 'bye' : m.void ? 'draw — replayed' : m.result ? (m.final ? 'final' : m.cut ? `bottom ${m.cut} out` : 'played') : m.exId ? 'in progress' : 'to play'}</span>
+            ${m.exId && !m.bye ? `<button class="btn small ${m.result ? 'ghost' : 'primary'}" data-lgplay="${m.id}">${m.result ? 'View' : 'Open'}</button>` : !m.result && !m.bye ? `<button class="btn small primary" data-lgplay="${m.id}">Play</button>` : ''}</div>`; }).join('')}</div>`).join(''); }).reverse().join('');
+    app.innerHTML = `<div class="row" style="margin-bottom:12px"><button class="btn small ghost" onclick="go('#/x')">◀ Exhibitions</button><div class="spacer"></div>
+        <button class="btn small ghost" id="lgReset">Start over</button><button class="btn small ghost" id="lgDel">Delete</button></div>
+      <div class="stack">
+        <div class="card"><h1 style="margin:0">${esc(ex.name)}</h1><div class="muted">${esc(LG_FORMATS[ex.format] || '')} · ${(ex.teams || []).length} teams${(ex.perBattle || 2) > 2 ? ` · ${ex.perBattle} per battle` : ''} · rosters ${ex.rosterMode === 'editable' ? 'editable' : 'locked'}</div>
+          ${champ ? `<div class="banner ok" style="margin-top:10px">🏆 <b>${esc(champ.name)}</b> ${ex.format === 'season' && !lg.ko ? 'top the table' : 'are the champions'}!</div>`
+            : next.length ? `<div class="row" style="margin-top:10px;gap:6px"><b>Next:</b> ${next[0].teams.map(tid => chip(tid)).join('<span class="muted">vs</span>')}<span class="muted">${esc(matchTitle(next[0]))}</span><div class="spacer"></div><button class="btn primary" data-lgplay="${next[0].id}">▶ ${next[0].exId ? 'Open' : 'Play'} next match</button></div>` : ''}</div>
+        ${tables}
+        ${rounds}
+      </div>`;
+    app.querySelectorAll('[data-lgplay]').forEach(x => x.onclick = () => playMatch(x.dataset.lgplay));
+    document.getElementById('lgReset').onclick = async () => { if (!confirm('Start over? Every result is cleared and you go back to setup (teams and rosters stay).')) return;
+      for (const m of lg.matches || []) if (m.exId) await DB.remove(EX(m.exId)).catch(() => {});
+      upd({ phase: 'setup', league: DB.DEL }); };
+    document.getElementById('lgDel').onclick = async () => { if (!confirm(`Delete "${ex.name}" and all of its matches? This can't be undone.`)) return;
+      for (const m of lg.matches || []) if (m.exId) await DB.remove(EX(m.exId)).catch(() => {});
+      await DB.remove(path).catch(saveErr); go('#/x'); };
+  };
+  // A league match that just finished: record its result in the league (once), carry roster edits over if allowed
+  let recording = false;
+  const recordMatch = async d => {
+    if (recording) return; recording = true;
+    try {
+      const L = exUnpack(await DB_once(EX(d.leagueId))); if (!L?.league) return;
+      const lg = L.league, m = lg.matches.find(x => x.id === d.matchId); if (!m || m.result) { await upd({ recorded: true }); return; }
+      lgRecord(lg, d.matchId, lgResultFromBattle(d.battle));
+      const patch = { league: lg, lastMap: d.map };
+      if (L.rosterMode === 'editable') patch.teams = (L.teams || []).map(t => { const mt = (d.teams || []).find(x => x.id === t.id); return mt ? { ...t, roster: mt.roster } : t; });
+      await DB.update(EX(d.leagueId), exPack(patch)); await upd({ recorded: true });
+      toast(m.void || lg.matches.some(x => x.replayOf === m.id) ? 'Draw — this match will be played again' : 'Result recorded in the league');
+    } catch (e) { saveErr(e); } finally { recording = false; }
   };
   // Copy from a campaign: pick a campaign, then tick Pokémon from any player's team (copies — the originals never change)
   const copyModal = tid => openModal(async (card, close, redraw) => {
@@ -6239,7 +6366,8 @@ function screenExhibition(id) {
     paint();
   });
   draw();   // "Loading…" until the record arrives
-  unwatch = DB.watchDoc(path, d0 => { const d = exUnpack(d0); ex = d; if (!(d?.phase === 'battle' && d.battle)) document.getElementById('exBattle')?.remove(); draw(); });
+  unwatch = DB.watchDoc(path, d0 => { const d = exUnpack(d0); ex = d; if (!(d?.phase === 'battle' && d.battle)) document.getElementById('exBattle')?.remove(); draw();
+    if (d?.leagueId && d.battle?.over && !d.recorded) recordMatch(d); });
 }
 
 // ---- Settings (saved on this device only) ----
