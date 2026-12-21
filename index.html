@@ -1863,10 +1863,11 @@ function faint(b, v, killer) {
       b.teamKOs = { ...(b.teamKOs || {}), [by.side]: (b.teamKOs?.[by.side] || 0) + 1 };
     }
     if (b.over) return;
+    const goal = b.ends?.kos; if (goal && by && by.side !== v.side && (b.teamKOs?.[by.side] || 0) >= goal) return exEnd(b, by.side, 'kos');
+    if (exSpendLife(b, v)) return;   // lives: it comes back instead of staying down
     const alive = sidesOf(b).filter(sd => Object.values(b.units).some(u => u.side === sd && !u.fainted));
     if (!alive.includes(v.side)) blog(b, `${sideName(b, v)} has no Pokémon left.`);
     if (alive.length <= 1) return exEnd(b, alive[0] || null, 'last');
-    const goal = b.ends?.kos; if (goal && by && by.side !== v.side && (b.teamKOs?.[by.side] || 0) >= goal) return exEnd(b, by.side, 'kos');
     return;
   }
   const wildLeft = Object.values(b.units).some(u => u.side === 'w' && !u.fainted);
@@ -1893,6 +1894,21 @@ function exTurnLimitCheck(b) {   // before each new turn
   const tie = ranked.length > 1 && ranked[0].s[0] === ranked[1].s[0] && ranked[0].s[1] === ranked[1].s[1];
   b.byHp = !tie && ranked.length > 1 && ranked[0].s[0] === ranked[1].s[0];   // KOs tied: decided by HP left
   exEnd(b, tie ? null : ranked[0].sd, 'turns'); return true;
+}
+// Lives (Jack, Dec 20 2026): per Pokémon (each comes back N times) or per team (a shared pool; a fainted Pokémon spends one
+// automatically). A comeback is a fresh send-out: full HP, status and stat changes cleared, placed again (its team zone is lit,
+// any open hex works; the computer places its own), and it waits for its next turn. The faint still counted as a KO.
+function exSpendLife(b, v) {
+  const mode = b.lives?.mode; if (!mode || mode === 'none') return false;
+  if (mode === 'pokemon') { if (!(v.lives > 0)) return false; v.lives--; }
+  else { const left = b.teamLives?.[v.side] || 0; if (left <= 0) return false; b.teamLives = { ...b.teamLives, [v.side]: left - 1 }; }
+  const bench = Object.values(b.units).some(x => x.side === v.side && x.owner === v.owner && !x.fainted && !x.out), last = b.needs?.[b.needs.length - 1];
+  if (bench && last && last.side === v.side && last.owner === v.owner) b.needs = b.needs.slice(0, -1);   // it replaces itself: drop the bench pick faint() just asked for
+  v.fainted = false; v.out = true; v.pos = b.noMap ? 'table' : null; v.hp = v.maxHp; v.status = null; v.slp = 0; v.tox = 0; v.stages = Object.fromEntries(STAGE_KEYS.map(k => [k, 0])); v.meter = 0; delete v.koBy;
+  const left = mode === 'pokemon' ? v.lives : b.teamLives[v.side];
+  blog(b, `${v.name} is back in the fight! (${left} ${mode === 'pokemon' ? `more ${left === 1 ? 'life' : 'lives'}` : `team ${left === 1 ? 'life' : 'lives'} left`})`);
+  if (b.noMap && b.started) { enterField(b, v); applyHealingWish(b, v); }
+  return true;
 }
 // Starting the turns: entry abilities, fastest first (the Start turns button, and exhibition auto-play)
 function beginBattle(nb) {
@@ -4068,7 +4084,8 @@ function setForm(b, u, name, quiet) {
     const iv = Object.fromEntries(STAT_KEYS.map(k => [k, u.calc.ivs?.[k] ?? 31])), ev = Object.fromEntries(STAT_KEYS.map(k => [k, u.calc.evs?.[k] || 0]));
     const st = statsFor(name, iv, ev, u.level, u.calc.nature);
     u.stats = { ...st };
-    if (st.hp !== oldMax) { u.maxHp = st.hp; if (u.hp > 0) u.hp = Math.max(1, Math.min(u.maxHp, u.hp + (st.hp - oldMax))); }
+    const newMax = Math.round(st.hp * (u.hpMult || 1));   // exhibition HP multiplier carries over
+    if (newMax !== oldMax) { u.maxHp = newMax; if (u.hp > 0) u.hp = Math.max(1, Math.min(u.maxHp, u.hp + (newMax - oldMax))); }
   }
   if (!quiet) blog(b, `${old} changed into ${name}!`);
   return true;
@@ -4958,7 +4975,7 @@ function battleView(el, ctx) {
   const order = upcoming(b, 7).map(id => b.units[id]).filter(Boolean);
   const unitRow = u => `<div class="unitrow ${u.fainted ? 'fainted' : ''} ${b.turn?.id === u.id ? 'now' : ''}" ${isDM ? `data-edit="${u.id}"` : ''}>
       <span class="ring" style="border-color:${ringOf(u)}">${monImg(u.name, u.shiny, 'spr xs')}</span>
-      <div style="flex:1;min-width:0"><div><b>${esc(u.name)}</b>${genderSym(u.gender)} <span class="muted" style="font-size:.85rem">Lv ${u.level}${u.side === 'p' ? ' · ' + esc(b.names?.[u.owner] || '') : ''}${!u.out && !u.fainted ? ' · bench' : ''}${u.kos ? ` · ${u.kos} KO` : ''}</span>${b.teams && isDM ? ` <button class="chip ${aiPlays(b, u) ? 'on' : ''}" data-unitai="${u.id}" title="Who plays this Pokémon">${aiPlays(b, u) ? '🤖' : '🎮'}</button>` : ''} ${statusChip(u)} ${stageChips(u)} ${volChips(b, u)}</div>
+      <div style="flex:1;min-width:0"><div><b>${esc(u.name)}</b>${genderSym(u.gender)} <span class="muted" style="font-size:.85rem">Lv ${u.level}${u.side === 'p' ? ' · ' + esc(b.names?.[u.owner] || '') : ''}${!u.out && !u.fainted ? ' · bench' : ''}${u.kos ? ` · ${u.kos} KO` : ''}</span>${b.lives?.mode === 'pokemon' ? ` <span class="pill" title="Lives left">♥${u.lives || 0}</span>` : ''}${b.teams && isDM ? ` <button class="chip ${aiPlays(b, u) ? 'on' : ''}" data-unitai="${u.id}" title="Who plays this Pokémon">${aiPlays(b, u) ? '🤖' : '🎮'}</button>` : ''} ${statusChip(u)} ${stageChips(u)} ${volChips(b, u)}</div>
         <div class="abil">${abilityHidden(b, u, isDM) ? '<span class="muted">Ability: ?</span>' : `${esc(abil(b, u) || u.ability || '')}${(u.ab?.now && u.ab.now !== u.ability) ? ` <span class="muted">(was ${esc(u.ability)})</span>` : ''} ${abilityTag(abil(b, u) || u.ability)}`}${(isDM || (u.side === 'p' && u.owner === viewer)) && u.illusion ? ` <span class="pill warn">Really ${esc(u.realName)} (Illusion)</span>` : ''} <span class="muted" style="font-size:.8rem">${shownTypes(u, isDM).join(' / ')}</span></div>${hpBar(u)}</div></div>`;
   // Turn meters: each Pokémon's meter filling toward its Order number (the one acting shows full)
   const meterOf = u => { const ord = tierOf(u, b).order; return b.turn?.id === u.id ? { ord, val: ord, pct: 100 } : { ord, val: Math.min(u.meter, ord), pct: Math.min(100, 100 * u.meter / ord) }; };
@@ -4986,7 +5003,7 @@ function battleView(el, ctx) {
       <div class="muted" style="font-size:.8rem;margin-top:8px">Abilities and moves tagged "Not automated" are applied by hand (DM: tap a Pokémon to edit it).</div></div>
     ${last ? `<details class="card o-last"><summary><b>${esc(last.who)}</b> used <b>${esc(last.move)}</b> — damage details</summary><div class="muted" style="font-size:.9rem;margin-top:8px">${last.lines.map(esc).join('<br>') || 'No damage roll.'}</div></details>` : ''}
     ${b.teams ? `<div class="grid o-units">${b.teams.map(t => { const tu = units.filter(u => u.side === t.id), on = t.ai ?? true;
-      return `<div class="card stack" style="--gap:6px"><div class="row"><span class="sw" style="background:${esc(t.color || 'var(--accent)')}"></span><h2 style="margin:0">${esc(t.name)}</h2><div class="spacer"></div>${isDM ? `<button class="chip ${on ? 'on' : ''}" data-teamai="${esc(t.id)}" title="Who plays this team">${on ? '🤖 Computer' : '🎮 You'}</button>` : ''}</div>${tu.map(unitRow).join('')}</div>`; }).join('')}</div>` : `
+      return `<div class="card stack" style="--gap:6px"><div class="row"><span class="sw" style="background:${esc(t.color || 'var(--accent)')}"></span><h2 style="margin:0">${esc(t.name)}</h2>${b.lives?.mode === 'team' ? `<span class="pill" title="Team lives left">♥${b.teamLives?.[t.id] || 0}</span>` : ''}<div class="spacer"></div>${isDM ? `<button class="chip ${on ? 'on' : ''}" data-teamai="${esc(t.id)}" title="Who plays this team">${on ? '🤖 Computer' : '🎮 You'}</button>` : ''}</div>${tu.map(unitRow).join('')}</div>`; }).join('')}</div>` : `
     <div class="grid o-units">
       <div class="card stack" style="--gap:6px"><h2 style="margin:0">Players</h2>${units.filter(u => u.side === 'p').map(unitRow).join('')}</div>
       <div class="card stack" style="--gap:6px"><h2 style="margin:0">Wild</h2>${shownWild.map(unitRow).join('') || '<div class="muted">None revealed yet.</div>'}</div>
@@ -5837,12 +5854,17 @@ function exRelevel(m, L) {
 // Build the battle from the setup: every roster Pokémon becomes a unit; the first N of each team start out (the rest wait on the bench)
 function exBuildBattle(ex) {
   const teams = (ex.teams || []).filter(t => (t.roster || []).length), units = {};
-  for (const t of teams) { const n = exOutCount(ex, t); t.roster.forEach((m, i) => { const u = exUnit(t.id, m); u.out = i < n; units[u.id] = u; }); }
+  const mult = Math.max(.1, +ex.settings?.hpMult || 1), lm = ex.settings?.livesMode || 'none', ln = Math.max(0, +ex.settings?.lives || 0);
+  for (const t of teams) { const n = exOutCount(ex, t); t.roster.forEach((m, i) => { const u = exUnit(t.id, m); u.out = i < n;
+    if (mult !== 1) { u.hpMult = mult; u.maxHp = Math.max(1, Math.round(u.maxHp * mult)); u.hp = u.maxHp; }
+    if (lm === 'pokemon' && ln) u.lives = ln;
+    units[u.id] = u; }); }
   const map = ex.map || {};
   return { units, init: shuffle(Object.keys(units)), teams: teams.map(t => ({ id: t.id, name: t.name, color: t.color, ai: t.ai ?? true })), names: {}, aiStyle: ex.settings?.aiStyle || 'smart',
     noMap: false, started: false, over: null, turn: null, needs: [], log: [`Exhibition: ${teams.map(t => t.name).join(' vs ')}.`], kos: [], catches: [], choices: [], seenAb: {},
     timers: [], hazards: [], grid: { cells: map.cells || [], blocked: map.blocked || [] },
-    ends: { turns: +ex.settings?.turnLimit || 0, kos: +ex.settings?.koLimit || 0 }, turnsTaken: 0, teamKOs: {} };
+    ends: { turns: +ex.settings?.turnLimit || 0, kos: +ex.settings?.koLimit || 0 }, turnsTaken: 0, teamKOs: {},
+    lives: { mode: ln ? lm : 'none', n: ln }, teamLives: lm === 'team' && ln ? Object.fromEntries(teams.map(t => [t.id, ln])) : {} };
 }
 
 // ---- Exhibition list ----
@@ -5920,6 +5942,13 @@ function screenExhibition(id) {
           <div><div class="muted" style="margin-bottom:6px">Dice for Pokémon you play</div>${seg(Object.entries(DICE), st.dice || 'app', 'exdice')}<div class="muted" style="font-size:.8rem;margin-top:4px">Computer Pokémon always roll instantly.</div></div>
           <div><div class="muted" style="margin-bottom:6px">Computer style</div>${seg(Object.entries(AI_STYLE), st.aiStyle || 'smart', 'exstyle')}</div>
         </div>
+        <div><div style="font-weight:650;margin-bottom:6px">Longer battles</div>
+          <div class="two">
+            <label class="field"><span>HP multiplier (everyone)</span><input type="number" id="exHpM" min="0.5" max="20" step="0.5" value="${st.hpMult || 1}"></label>
+            <div><div class="muted" style="margin-bottom:6px">Lives</div>${seg([['none', 'None'], ['pokemon', 'Per Pokémon'], ['team', 'Per team']], st.livesMode || 'none', 'exlives')}
+              ${(st.livesMode || 'none') !== 'none' ? `<label class="field" style="margin-top:6px"><span>${st.livesMode === 'team' ? 'Lives in each team\'s pool' : 'Extra lives for each Pokémon'}</span><input type="number" id="exLives" min="0" max="99" value="${st.lives || 1}"></label>` : ''}</div>
+          </div>
+          <div class="muted" style="font-size:.8rem">A Pokémon that comes back has full HP, no status or stat changes, is placed again and waits for its next turn. Every faint still counts as a KO.</div></div>
         <div><div style="font-weight:650;margin-bottom:6px">How it ends</div><div class="muted" style="font-size:.85rem;margin-bottom:6px">Last team standing always wins. Add limits if you like (0 = off); whichever comes first ends it.</div>
           <div class="two">
             <label class="field"><span>Turn limit (turns per Pokémon)</span><input type="number" id="exTurns" min="0" max="999" value="${st.turnLimit || 0}"></label>
@@ -5969,6 +5998,9 @@ function screenExhibition(id) {
     $('exLvAll').onclick = () => { const L = lvl(); upd({ 'settings.level': L, teams: teams.map(t => ({ ...t, roster: (t.roster || []).map(m => exRelevel(m, L)) })) }); };
     $('exOut').onchange = e => upd({ 'settings.out': Math.max(0, +e.target.value || 0) });
     $('exTurns').onchange = e => upd({ 'settings.turnLimit': Math.max(0, +e.target.value || 0) });
+    $('exHpM').onchange = e => upd({ 'settings.hpMult': Math.max(.5, Math.min(20, +e.target.value || 1)) });
+    each('[data-exlives]', b2 => b2.onclick = () => upd({ 'settings.livesMode': b2.dataset.exlives, ...(st.lives ? {} : { 'settings.lives': 1 }) }));
+    if ($('exLives')) $('exLives').onchange = e => upd({ 'settings.lives': Math.max(0, Math.min(99, +e.target.value || 0)) });
     $('exKOs').onchange = e => upd({ 'settings.koLimit': Math.max(0, +e.target.value || 0) });
     each('[data-exdice]', b2 => b2.onclick = () => upd({ 'settings.dice': b2.dataset.exdice }));
     each('[data-exstyle]', b2 => b2.onclick = () => upd({ 'settings.aiStyle': b2.dataset.exstyle }));
