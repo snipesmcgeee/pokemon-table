@@ -1863,11 +1863,11 @@ function faint(b, v, killer) {
       b.teamKOs = { ...(b.teamKOs || {}), [by.side]: (b.teamKOs?.[by.side] || 0) + 1 };
     }
     if (b.over) return;
-    const goal = b.ends?.kos; if (goal && by && by.side !== v.side && (b.teamKOs?.[by.side] || 0) >= goal) return exEnd(b, by.side, 'kos');
-    if (exSpendLife(b, v)) return;   // lives: it comes back instead of staying down
+    const revived = exSpendLife(b, v);   // lives: it comes back instead of staying down
     const alive = sidesOf(b).filter(sd => Object.values(b.units).some(u => u.side === sd && !u.fainted));
-    if (!alive.includes(v.side)) blog(b, `${sideName(b, v)} has no Pokémon left.`);
-    if (alive.length <= 1) return exEnd(b, alive[0] || null, 'last');
+    if (!alive.includes(v.side) && !(b.outOrder || []).some(o => o.side === v.side)) { blog(b, `${sideName(b, v)} has no Pokémon left.`); b.outOrder = [...(b.outOrder || []), { side: v.side, at: b.turnsTaken || 0 }]; }   // knocked out this turn (same turn = tied place)
+    const goal = b.ends?.kos; if (goal && by && by.side !== v.side && (b.teamKOs?.[by.side] || 0) >= goal) return exEnd(b, by.side, 'kos');
+    if (!revived && alive.length <= 1) return exEnd(b, alive[0] || null, 'last');
     return;
   }
   const wildLeft = Object.values(b.units).some(u => u.side === 'w' && !u.fainted);
@@ -1881,16 +1881,30 @@ function faint(b, v, killer) {
 const exFielded = b => Object.values(b.units).filter(u => u.turnsN || onField(b, u)).length;
 const exAvgTurns = b => (b.turnsTaken || 0) / Math.max(1, exFielded(b));
 const exHpShare = (b, sd) => { const us = Object.values(b.units).filter(u => u.side === sd); return us.reduce((a, u) => a + u.hp, 0) / Math.max(1, us.reduce((a, u) => a + u.maxHp, 0)); };
+// Finishing places (Jack, Dec 20 2026): the winner 1st; other teams still standing by KOs, then HP left; then the knocked-out
+// teams, the last one knocked out first (knocked out on the same turn = same place). b.placing = { teamId: place } (ties share).
+const exAlive = b => sidesOf(b).filter(sd => Object.values(b.units).some(u => u.side === sd && !u.fainted));
+const exScore = (b, sd) => [b.teamKOs?.[sd] || 0, exHpShare(b, sd)];
+function exPlacing(b, winner) {
+  const groups = [], alive = exAlive(b).filter(sd => sd !== winner), same = (p, q) => p[0] === q[0] && Math.abs(p[1] - q[1]) < 1e-9;
+  if (winner) groups.push([winner]);
+  const ranked = alive.map(sd => ({ sd, s: exScore(b, sd) })).sort((p, q) => q.s[0] - p.s[0] || q.s[1] - p.s[1]);
+  for (const r of ranked) { const g = groups[groups.length - 1]; if (g && g.score && same(g.score, r.s)) g.push(r.sd); else { const ng = [r.sd]; ng.score = r.s; groups.push(ng); } }
+  const out = [...(b.outOrder || [])].filter(o => o.side !== winner && !alive.includes(o.side)).sort((p, q) => q.at - p.at);
+  for (const o of out) { const g = groups[groups.length - 1]; if (g && g.at === o.at) g.push(o.side); else { const ng = [o.side]; ng.at = o.at; groups.push(ng); } }
+  for (const sd of sidesOf(b)) if (!groups.some(g => g.includes(sd))) groups.push([sd]);   // safety: anyone missed
+  const placing = {}; let place = 1; for (const g of groups) { for (const sd of g) placing[sd] = place; place += g.length; }
+  return placing;
+}
 function exEnd(b, winner, why) {
-  b.over = 'teams'; b.winner = winner; b.endReason = why;
+  b.over = 'teams'; b.winner = winner; b.endReason = why; b.placing = exPlacing(b, winner);
   const name = winner ? sideLabel(b, winner) : null;
   blog(b, why === 'turns' ? `Turn limit reached (${b.ends?.turns} turns per Pokémon). ${name ? `${name} wins with ${b.byHp ? 'the most HP left (KOs were tied)' : 'the most KOs'}!` : 'It\'s a draw.'}`
-    : why === 'kos' ? `${name} reached ${b.ends?.kos} KOs and wins!` : name ? `${name} wins!` : 'No one is left standing — a draw.');
+    : why === 'kos' ? `${name} reached ${b.ends?.kos} KOs and wins!` : why === 'dm' ? (name ? `${name} wins (most KOs when it ended).` : 'It ends in a draw.') : name ? `${name} wins!` : 'No one is left standing — a draw.');
 }
 function exTurnLimitCheck(b) {   // before each new turn
   if (!b.teams || b.over || !b.ends?.turns || exAvgTurns(b) < b.ends.turns) return false;
-  const score = sd => [b.teamKOs?.[sd] || 0, exHpShare(b, sd)];
-  const ranked = sidesOf(b).map(sd => ({ sd, s: score(sd) })).sort((p, q) => q.s[0] - p.s[0] || q.s[1] - p.s[1]);
+  const ranked = exAlive(b).map(sd => ({ sd, s: exScore(b, sd) })).sort((p, q) => q.s[0] - p.s[0] || q.s[1] - p.s[1]);   // only teams still standing
   const tie = ranked.length > 1 && ranked[0].s[0] === ranked[1].s[0] && ranked[0].s[1] === ranked[1].s[1];
   b.byHp = !tie && ranked.length > 1 && ranked[0].s[0] === ranked[1].s[0];   // KOs tied: decided by HP left
   exEnd(b, tie ? null : ranked[0].sd, 'turns'); return true;
@@ -4879,7 +4893,7 @@ function battleView(el, ctx) {
 
   // Turn panel for whoever controls the acting Pokémon
   let turnHTML = '';
-  if (b.over) turnHTML = `<div class="banner ok"><b>${b.over === 'players' ? 'Victory!' : b.over === 'wild' ? 'The wild Pokémon won.' : b.over === 'teams' ? (b.winner ? `${esc(sideLabel(b, b.winner))} wins!` : 'Draw.') + ({ turns: ' (turn limit — most KOs)', kos: ` (first to ${b.ends?.kos} KOs)` }[b.endReason] || '') + ` · ${exAvgTurns(b).toFixed(1)} turns per Pokémon` : 'Battle ended by the DM.'}</b> ${b.teams ? 'Tap Rematch to play again, or Back to setup.' : isDM ? 'Tap Finish mission when ready.' : 'Waiting for the DM to finish the mission.'}</div>`;
+  if (b.over) turnHTML = `<div class="banner ok"><b>${b.over === 'players' ? 'Victory!' : b.over === 'wild' ? 'The wild Pokémon won.' : b.over === 'teams' ? (b.winner ? `${esc(sideLabel(b, b.winner))} wins!` : 'Draw.') + ({ turns: ' (turn limit — most KOs)', kos: ` (first to ${b.ends?.kos} KOs)`, dm: ' (ended early)' }[b.endReason] || '') + ` · ${exAvgTurns(b).toFixed(1)} turns per Pokémon` : 'Battle ended by the DM.'}</b> ${b.teams ? 'Tap Rematch to play again, or Back to setup.' : isDM ? 'Tap Finish mission when ready.' : 'Waiting for the DM to finish the mission.'}</div>`;
   else if (!b.started) turnHTML = `<div class="banner warn">${isDM ? 'Send out wild Pokémon from the bench and place everyone, then tap <b>Start turns</b>.' : 'Place your Pokémon on a start hex. The DM starts the turns.'}</div>`;
   else if (!turnU) turnHTML = `<div class="muted">Waiting…</div>`;
   else if (!myTurn) turnHTML = `<div class="turnnow"><span class="sw" style="background:${ringOf(turnU)}"></span><b>${esc(turnU.name)}</b>&nbsp;is up (${esc(sideName(b, turnU))}).</div>`;
@@ -5074,7 +5088,9 @@ function battleView(el, ctx) {
       if (pendingPicks(b).length) return toast(`Waiting on before-battle picks: ${pendingPicks(b).map(u => u.name).join(', ')}`);
       return save(settle(beginBattle(clone(b))));
     }
-    if (a === 'endbattle') { if (!confirm('End the battle now? KOs and catches so far still count.')) return; const nb = clone(b); nb.over = 'dm'; nb.turn = null; blog(nb, 'The DM ended the battle.'); return save(nb); }
+    if (a === 'endbattle') { if (!confirm(b.teams ? 'End the battle now? Teams still standing are ranked by KOs, then HP left.' : 'End the battle now? KOs and catches so far still count.')) return; const nb = clone(b);
+      if (nb.teams) { const r = exAlive(nb).map(sd => ({ sd, s: exScore(nb, sd) })).sort((p, q) => q.s[0] - p.s[0] || q.s[1] - p.s[1]); const tie = r.length > 1 && r[0].s[0] === r[1].s[0] && Math.abs(r[0].s[1] - r[1].s[1]) < 1e-9; blog(nb, 'The battle was ended early.'); exEnd(nb, tie ? null : r[0]?.sd || null, 'dm'); nb.turn = null; return save(nb); }
+      nb.over = 'dm'; nb.turn = null; blog(nb, 'The DM ended the battle.'); return save(nb); }
     if (a === 'exsetup') return ctx.exBack?.();
     if (a === 'exrematch') return ctx.exRematch?.();
     if (a === 'finish') return finishMission(ctx);
@@ -5867,6 +5883,167 @@ function exBuildBattle(ex) {
     lives: { mode: ln ? lm : 'none', n: ln }, teamLives: lm === 'team' && ln ? Object.fromEntries(teams.map(t => [t.id, ln])) : {} };
 }
 
+// ═══ LEAGUES: tournaments and seasons (Jack, Dec 20 2026) ══════════════
+// A league is a list of teams plus a schedule of matches; each match is one exhibition battle between some of the teams.
+// Matches are made a round at a time: when every match in the current round has a result, the next round is made from them.
+// Results come from the battle's finishing places (b.placing). Standings: a W against every team you finished above, an L
+// against every team above you, ½ each for a shared place; ranked by win share (W + ½D) ÷ games, then KO difference.
+const LG_FORMATS = { single: 'Single elimination', double: 'Double elimination', roundrobin: 'Round robin', groups: 'Groups + knockout', elim: 'Elimination battles', season: 'Season + playoffs' };
+const lgId = () => 'm' + Date.now().toString(36) + randInt(1e9).toString(36);
+const lgTeam = (lg, id) => (lg.teams || []).find(t => t.id === id);
+// Seeding order for a bracket of P slots (1 v P, 2 v P-1 … kept apart so the top seeds meet last)
+function lgSeedOrder(P) { let o = [1]; while (o.length < P) { const n = o.length * 2 + 1; o = o.flatMap(s2 => [s2, n - s2]); } return o; }
+const lgNewMatch = (lg, stage, round, teams, extra = {}) => ({ id: lgId(), stage, round, teams, result: null, ...extra });
+// Every pair from a list, spread into rounds (circle method) so each team plays once per round
+function lgRoundRobin(ids, times) {
+  const list = ids.length % 2 ? [...ids, null] : [...ids], n = list.length, rounds = [];
+  for (let t = 0; t < times; t++) {
+    let arr = [...list];
+    for (let r = 0; r < n - 1; r++) {
+      const pairs = []; for (let i = 0; i < n / 2; i++) { const a = arr[i], b2 = arr[n - 1 - i]; if (a && b2) pairs.push(t % 2 ? [b2, a] : [a, b2]); }
+      rounds.push(pairs); arr = [arr[0], arr[n - 1], ...arr.slice(1, n - 1)];
+    }
+  }
+  return rounds;
+}
+// Split teams into battles of about k (as even as possible)
+function lgSplit(ids, k) {
+  const m = Math.ceil(ids.length / k), out = Array.from({ length: m }, () => []);
+  ids.forEach((id, i) => out[i % m].push(id)); return out.filter(g => g.length);
+}
+// Results of the finished matches → standings rows
+function lgStandings(lg, matches) {
+  const rows = {}; const row = id => rows[id] ||= { id, w: 0, l: 0, d: 0, games: 0, kos: 0, against: 0 };
+  for (const m of matches) {
+    const r = m.result; if (!r || m.bye || m.void) continue;
+    for (const a of m.teams) { const ra = row(a); ra.games++; ra.kos += r.kos?.[a] || 0; ra.against += r.against?.[a] || 0;
+      for (const b2 of m.teams) if (a !== b2) { const pa = r.placing[a], pb = r.placing[b2]; if (pa < pb) ra.w++; else if (pa > pb) ra.l++; else ra.d += 1; } }
+  }
+  for (const r of Object.values(rows)) { r.d /= 1; r.pct = (r.w + r.d / 2) / Math.max(1, r.w + r.l + r.d); r.diff = r.kos - r.against; }
+  return Object.values(rows).sort((p, q) => q.pct - p.pct || q.diff - p.diff || q.kos - p.kos);
+}
+const lgWinner = m => m.result && Object.entries(m.result.placing).filter(([, p]) => p === 1).map(([id]) => id);
+// Match result from a finished battle: places, KOs for and against
+function lgResultFromBattle(b) {
+  const placing = { ...(b.placing || {}) }, kos = { ...(b.teamKOs || {}) }, against = {};
+  for (const k of b.kos || []) { const v = b.units[k.victim], by = b.units[k.by]; if (v && by && by.side !== v.side) against[v.side] = (against[v.side] || 0) + 1; }
+  return { placing, kos, against };
+}
+// Start: make the first round (or the whole schedule for round robin / season)
+function lgInit(lg) {
+  const ids = (lg.teams || []).map(t => t.id), o = lg.opts || {}, k = Math.max(2, +lg.perBattle || 2);
+  lg.matches = []; lg.champion = null; lg.stage = lg.format === 'season' ? 'season' : lg.format === 'groups' ? 'group' : 'main';
+  if (lg.format === 'roundrobin') lgRoundRobin(ids, Math.max(1, +o.rrTimes || 1)).forEach((pairs, r) => pairs.forEach(p => lg.matches.push(lgNewMatch(lg, 'main', r + 1, p))));
+  else if (lg.format === 'groups') {
+    const g = Math.max(1, Math.ceil(ids.length / Math.max(2, +o.groupSize || 4))), groups = Array.from({ length: g }, () => []);
+    ids.forEach((id, i) => { const row = Math.floor(i / g), col = row % 2 ? g - 1 - (i % g) : i % g; groups[col].push(id); });   // snake seeding
+    lg.groups = groups;
+    groups.forEach((gr, gi) => lgRoundRobin(gr, Math.max(1, +o.rrTimes || 1)).forEach((pairs, r) => pairs.forEach(p => lg.matches.push(lgNewMatch(lg, 'group', r + 1, p, { group: gi })))));
+  }
+  else if (lg.format === 'season') lgSeasonRounds(lg, ids);
+  else if (lg.format === 'single' || lg.format === 'double' || lg.format === 'elim') lgBracketStart(lg, 'main', ids, lg.format);
+  return lg;
+}
+// Season: a set number of battles per team. Head to head with "round robin" picked: every pair N times; otherwise random
+// groups of k each round (fewest repeat meetings first).
+function lgSeasonRounds(lg, ids) {
+  const o = lg.opts || {}, k = Math.max(2, +lg.perBattle || 2);
+  if (k === 2 && o.seasonSchedule === 'rr') { lgRoundRobin(ids, Math.max(1, +o.rrTimes || 1)).forEach((pairs, r) => pairs.forEach(p => lg.matches.push(lgNewMatch(lg, 'season', r + 1, p)))); return; }
+  const met = {}, key = (a, b2) => [a, b2].sort().join('|');
+  for (let r = 0; r < Math.max(1, +o.seasonGames || 5); r++) {
+    let best = null;
+    for (let tries = 0; tries < 30; tries++) {   // try a few shuffles, keep the one with the fewest repeat pairings
+      const groups = lgSplit(shuffle([...ids]), k); let rep2 = 0;
+      for (const g of groups) for (let i = 0; i < g.length; i++) for (let j = i + 1; j < g.length; j++) rep2 += met[key(g[i], g[j])] || 0;
+      if (!best || rep2 < best.rep) best = { groups, rep: rep2 };
+    }
+    for (const g of best.groups) { for (let i = 0; i < g.length; i++) for (let j = i + 1; j < g.length; j++) met[key(g[i], g[j])] = (met[key(g[i], g[j])] || 0) + 1;
+      lg.matches.push(lgNewMatch(lg, 'season', r + 1, g)); }
+  }
+}
+// Knockout stages keep their own state: single (lose once), double (lose twice), elim (battles of k, bottom Y out each round)
+function lgBracketStart(lg, stage, seeds, kind) {
+  lg.ko = { stage, kind, seeds: [...seeds], losses: Object.fromEntries(seeds.map(id => [id, 0])), out: [], round: 0 };
+  lgBracketRound(lg);
+}
+function lgBracketRound(lg) {
+  const ko = lg.ko, alive = ko.seeds.filter(id => !ko.out.includes(id)), k = Math.max(2, +lg.perBattle || 2), o = lg.opts || {};
+  if (alive.length <= 1) { lgFinishStage(lg, alive[0] || null); return; }
+  ko.round++; const add = (teams, extra) => lg.matches.push(lgNewMatch(lg, ko.stage, ko.round, teams, extra));
+  if (ko.kind === 'single') {
+    if (ko.round === 1) {   // byes for the top seeds when the count isn't a power of two
+      let P = 1; while (P < alive.length) P *= 2;
+      const slots = lgSeedOrder(P).map(sd => alive[sd - 1] || null);
+      for (let i = 0; i < P; i += 2) { const a = slots[i], b2 = slots[i + 1]; if (a && b2) add([a, b2], { slot: i / 2 }); else add([a || b2], { slot: i / 2, bye: true, result: { placing: { [a || b2]: 1 } } }); }
+    } else {
+      const prev = lg.matches.filter(m => m.stage === ko.stage && m.round === ko.round - 1 && !m.void).sort((p, q) => p.slot - q.slot);   // a replayed match counts once
+      for (let i = 0; i < prev.length; i += 2) { const a = lgWinner(prev[i])?.[0], b2 = prev[i + 1] && lgWinner(prev[i + 1])?.[0]; if (a && b2) add([a, b2], { slot: i / 2 }); else add([a || b2], { slot: i / 2, bye: true, result: { placing: { [a || b2]: 1 } } }); }
+    }
+  } else if (ko.kind === 'double') {   // undefeated play undefeated, one-loss play one-loss; the last of each meet in the final
+    const W = alive.filter(id => !ko.losses[id]), L = alive.filter(id => ko.losses[id] === 1);
+    if (W.length === 1 && L.length === 1) { add([W[0], L[0]], { final: true }); return; }
+    if (W.length === 0 && L.length === 1) { lgFinishStage(lg, L[0]); return; }
+    const pairUp = (ids, tag) => { const list = [...ids]; if (list.length % 2) { const by = list.find(id => !(ko.byes || []).includes(id)) || list[0]; list.splice(list.indexOf(by), 1); ko.byes = [...(ko.byes || []), by]; add([by], { bye: true, bracket: tag, result: { placing: { [by]: 1 } } }); }
+      for (let i = 0; i < list.length / 2; i++) add([list[i], list[list.length - 1 - i]], { bracket: tag }); };   // best left v worst left
+    if (W.length >= 2) pairUp(W, 'W'); else if (W.length === 1) add([W[0]], { bye: true, bracket: 'W', result: { placing: { [W[0]]: 1 } } });
+    if (L.length >= 2) pairUp(L, 'L'); else if (L.length === 1 && W.length >= 2) add([L[0]], { bye: true, bracket: 'L', result: { placing: { [L[0]]: 1 } } });
+  } else {   // elimination battles: battles of about k; the bottom Y of each are out (at least one goes through)
+    if (alive.length <= k) { add(alive, { final: true }); return; }
+    const Y = Math.max(1, +o.elimOut || 1);
+    lgSplit(shuffle([...alive]), k).forEach(g => add(g, { cut: Math.min(Y, g.length - 1) }));
+  }
+}
+// After a round: who is out, then the next round (or the next stage)
+function lgAdvance(lg) {
+  if (lg.champion) return lg;
+  const cur = lg.matches.filter(m => !m.result);
+  if (cur.length) return lg;   // still matches to play
+  if (lg.stage === 'season') {
+    if ((+lg.opts?.playoffTeams || 0) >= 2) { const top = lgStandings(lg, lg.matches.filter(m => m.stage === 'season')).slice(0, +lg.opts.playoffTeams).map(r => r.id);
+      lg.stage = 'playoff'; lgStageStart(lg, 'playoff', top, lg.opts.playoffFormat || 'single'); }
+    else lg.champion = lgStandings(lg, lg.matches)[0]?.id || null;
+    return lg;
+  }
+  if (lg.stage === 'group') {
+    const adv = Math.max(1, +lg.opts?.groupAdvance || 2), firsts = [], rest = [];
+    lg.groups.forEach((gr, gi) => lgStandings(lg, lg.matches.filter(m => m.group === gi)).slice(0, adv).forEach((r, i) => (i === 0 ? firsts : rest).push({ ...r, pos: i })));
+    const order = [...firsts.sort((p, q) => q.pct - p.pct || q.diff - p.diff), ...rest.sort((p, q) => p.pos - q.pos || q.pct - p.pct || q.diff - p.diff)].map(r => r.id);
+    lg.stage = 'knockout'; lgBracketStart(lg, 'knockout', order, 'single'); return lg;
+  }
+  if (lg.stage === 'playoff' && lg.playoffKind === 'roundrobin') { lg.champion = lgStandings(lg, lg.matches.filter(m => m.stage === 'playoff'))[0]?.id || null; return lg; }
+  if (lg.format === 'roundrobin') { lg.champion = lgStandings(lg, lg.matches)[0]?.id || null; return lg; }
+  // knockout stages: count the losses of the round just played
+  const ko = lg.ko, done = lg.matches.filter(m => m.stage === ko.stage && m.round === ko.round);
+  for (const m of done) {
+    if (m.bye || m.void) continue;
+    const pl = m.result.placing, order2 = [...m.teams].sort((p, q) => pl[p] - pl[q]);
+    if (ko.kind === 'elim' && !m.final) { const cutAt = m.teams.length - m.cut; for (const id of order2.slice(cutAt)) ko.out.push(id); }
+    else if (m.final && ko.kind === 'elim') { for (const id of order2.slice(1)) ko.out.push(id); }
+    else { const loser = order2[1]; ko.losses[loser] = (ko.losses[loser] || 0) + 1; if (ko.kind === 'single' || ko.losses[loser] >= 2) ko.out.push(loser); }
+  }
+  lgBracketRound(lg); return lg;
+}
+function lgStageStart(lg, stage, ids, fmt) {
+  lg.playoffKind = fmt;
+  if (fmt === 'roundrobin') lgRoundRobin(ids, Math.max(1, +lg.opts?.rrTimes || 1)).forEach((pairs, r) => pairs.forEach(p => lg.matches.push(lgNewMatch(lg, stage, r + 1, p))));
+  else lgBracketStart(lg, stage, ids, fmt);
+}
+function lgFinishStage(lg, champ) { lg.champion = champ; }
+// Record a finished battle's result. A head-to-head knockout match with no single winner is played again (a draw can't settle it);
+// in an elimination battle, teams tied across the cut line go on a coin flip.
+function lgRecord(lg, matchId, result) {
+  const m = lg.matches.find(x => x.id === matchId); if (!m || m.result) return lg;
+  const winners = Object.entries(result.placing).filter(([, p]) => p === 1).map(([id]) => id);
+  const knockout = (lg.ko && m.stage === lg.ko.stage) && (lg.ko.kind !== 'elim' || m.final);
+  if (knockout && winners.length !== 1) { m.result = { ...result, replay: true }; m.void = true; lg.matches.push(lgNewMatch(lg, m.stage, m.round, [...m.teams], { slot: m.slot, bracket: m.bracket, final: m.final, cut: m.cut, replayOf: m.id })); return lg; }
+  if (lg.ko && m.stage === lg.ko.stage && lg.ko.kind === 'elim' && !m.final) {   // break ties that straddle the cut with a coin flip
+    const order2 = [...m.teams].sort((p, q) => result.placing[p] - result.placing[q] || (Math.random() - .5)), placing = {};
+    order2.forEach((id, i) => { placing[id] = i + 1; }); result = { ...result, placing, flipped: true };
+  }
+  m.result = result; return lgAdvance(lg);
+}
+// Matches that can be played now (both/all teams known, no result yet), in order
+const lgPlayable = lg => lg.matches.filter(m => !m.result && !m.void && m.teams.length >= 2);
 // ---- Exhibition list ----
 function screenExhibitions() {
   app.innerHTML = `<div class="row" style="margin-bottom:18px"><div><h1>Exhibitions</h1><div class="muted">Any number of teams on a big map. Nothing here touches your campaigns.</div></div>
