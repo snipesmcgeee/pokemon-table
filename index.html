@@ -3844,7 +3844,7 @@ async function selfOrFieldMove(env, u, base, targetIds) {
   if (HAZARD_MOVES[name] && base.category === 'Status') return startTiles(env, u, HAZARD_MOVES[name]) ? 'done' : 'done';
   switch (name) {
     case 'Haze': for (const x of fieldUnits(b)) { x.stages = keepBoosts(b, x, u, Object.fromEntries(STAGE_KEYS.map(k => [k, 0]))); if (stickyHeld(b, x, u)) blog(b, `${x.name}'s Sticky Hold keeps its boosts.`); } blog(b, 'All stat changes were removed.'); return 'done';
-    case 'Perish Song': { let n = 0; for (const x of fieldUnits(b)) if (x.v?.perish == null && abil(b, x) !== 'Soundproof' && (!b.songRange || hexDistance(u.pos, x.pos) <= b.songRange)) { vol(x).perish = 3; vol(x).perishBy = u.id; n++; } blog(b, n ? 'Everyone who heard the song will faint in 3 turns!' : 'But it failed.'); return 'done'; }
+    case 'Perish Song': { let n = 0; for (const x of shapeOf(base).kind === 'field' ? fieldUnits(b) : [u, ...(targetIds || []).filter(id => id !== u.id).map(id => b.units[id])]) if (x && onField(b, x) && x.v?.perish == null && abil(b, x) !== 'Soundproof') { vol(x).perish = 3; vol(x).perishBy = u.id; n++; } blog(b, n ? 'Everyone who heard the song will faint in 3 turns!' : 'But it failed.'); return 'done'; }
     case 'Fairy Lock': v.fairyLock = true; blog(b, `No one can switch out until ${u.name}'s next turn.`); return 'done';
     case 'Court Change': {
       if (b.teams) {   // exhibition (Jack, Dec 20 2026): the user's team swaps effects and hazard tiles with the nearest foe's team
@@ -6182,15 +6182,14 @@ const rtGame = { beginBattle, turnStart: rtTurnStart, endTurnWork, runMove, move
   selfKO: new Set(['Explosion', 'Self-Destruct', 'Misty Explosion', 'Final Gambit', 'Memento', 'Healing Wish', 'Lunar Dance']),
   heals: mv => mv.category === 'Status' && isSelfMove(mv) && !!(mv.fx?.heal || WEATHER_HEAL[mv.name] || EX_RECOVER.has(mv.name) || mv.name === 'Rest'),
   hidden: u => !!(u.v?.charging && SEMI_INVULN[u.v.charging.move]),   // mid-Fly, Dig, Dive…
-  triggerTiles, placeUnit, aiHousekeeping, needsPlacement, resolveChoice, choiceOptions, boardTags, hexDistance, fieldText, timersText, blog, logCount, exEnd, exAlive, exScore,
+  triggerTiles, placeUnit, aiHousekeeping, needsPlacement, resolveChoice, choiceOptions, boardTags, fieldText, timersText, blog, logCount, exEnd, exAlive, exScore,
   art: u => { const p = getPokemon(u.name); return [spriteUrl(p, u.shiny), spriteFallbackUrl(p, u.shiny)]; },
   at: k => { const [x, y] = hexCenter(k), U = Math.sqrt(3); return [x / U + .5, y / U + .6]; } };   // a hex's middle in real-time units (1 hex = 1 unit)
 // Setup → what realtime.js needs: the same battle the hex game builds, with the starters on their spots and the rest on the bench.
 // Its time limit replaces the hex game's turn limit.
 function rtInput(ex) {
-  const st = ex.settings || {}, b = exBuildBattle({ ...ex, settings: { ...st, turnLimit: 0, outTeams: 0 } }), map = { ...ex.map, blocked: ex.map.blocked || [] }, units = Object.values(b.units), blocked = new Set(map.blocked);
+  const st = ex.settings || {}, b = exBuildBattle({ ...ex, settings: { ...st, turnLimit: 0 } }), map = { ...ex.map, blocked: ex.map.blocked || [] }, units = Object.values(b.units), blocked = new Set(map.blocked);
   b.teams.forEach(t => { t.ai = true; }); b.grid = { cells: map.cells, blocked: map.blocked };
-  b.songRange = 2;   // Perish Song reaches 2 units here, not the whole map (Jack, Dec 22 2026)
   const quota = Object.fromEntries(b.teams.map(t => [t.id, units.filter(u => u.side === t.id && u.out).length]));
   const zones = st.starts === 'ffa' ? null : exZones(map, b.teams, t => quota[t.id]), loose = shuffle(map.cells.filter(k => !blocked.has(k))), taken = new Set(), nth = {}, all = map.cells.map(rtGame.at);
   if (loose.length < units.filter(u => u.out).length + 6) throw new Error('the map is too small for this many Pokémon');
@@ -6205,8 +6204,8 @@ function screenExhibition(id) {
   const draw = () => {
     if (ex === undefined) { app.innerHTML = `<div class="card muted">Loading…</div>`; return; }
     if (!ex) { app.innerHTML = `<div class="card empty">Exhibition not found. <a href="#/x">Back</a></div>`; return; }
-    if (ex.kind === 'league' && ex.phase !== 'setup') return drawLeague();
     if (rtBusy) return;   // the loading screen is up
+    if (ex.kind === 'league' && ex.phase !== 'setup') return drawLeague();
     if (ex.phase === 'rt' && ex.rt?.v === RT.VERSION && ex.rtz) return drawRT();   // a recording from an older version goes back to setup
     if (ex.phase === 'battle' && ex.battle) return drawBattle();
     drawSetup();
@@ -6214,22 +6213,38 @@ function screenExhibition(id) {
   // Real-time: work the whole battle out behind a loading bar, save the recording once, then watch it
   const startRT = async () => {
     const why = rtWhyNot((ex.teams || []).filter(t => (t.roster || []).length)); if (why) return toast(why);
-    let stop = false; rtBusy = true; const here = location.hash; window.scrollTo(0, 0);
-    app.innerHTML = `<div class="card stack"><h2 style="margin:0">Working out the battle…</h2><div class="rt-load"><i id="rtBar"></i></div><div class="row"><span class="muted">Everything is decided now, then you watch it.</span><div class="spacer"></div><button class="btn small" id="rtStop">Cancel</button></div></div>`;
+    const show = rtLoading('Working out the battle…'); rtBusy = true;
+    try { if (await rtWork(ex, id, show) && ex.leagueId) await rtReady([ex.matchId]); } catch (e) { saveErr(e); }
+    rtBusy = false; if (show.here()) draw();
+  };
+  // The loading screen: gives back a function that moves the bar and says whether to carry on
+  const rtLoading = title => {
+    let stop = false; const at = location.hash; window.scrollTo(0, 0);
+    app.innerHTML = `<div class="card stack"><h2 style="margin:0" id="rtTitle">${esc(title)}</h2><div class="rt-load"><i id="rtBar"></i></div><div class="row"><span class="muted">Everything is decided now, then you watch it.</span><div class="spacer"></div><button class="btn small" id="rtStop">Cancel</button></div></div>`;
     document.getElementById('rtStop').onclick = () => { stop = true; };
-    try {
-      const rec = await RT.simulate(rtInput(ex), rtGame, p => { const el = document.getElementById('rtBar'); if (el) el.style.width = Math.round(p * 100) + '%'; return !stop && location.hash === here; });
-      if (rec) { const { head, z } = await RT.pack(rec); if (z.length + JSON.stringify([ex.teams, ex.map]).length > 950000) throw new Error('this battle is too big to save (try fewer Pokémon or a shorter time limit)'); await DB.update(path, exPack({ phase: 'rt', rt: head, rtz: z, rtSeen: false, battle: DB.DEL })); }
-    } catch (e) { saveErr(e); }
-    rtBusy = false; if (location.hash === here) draw();
+    const show = p => { const el = document.getElementById('rtBar'); if (el) el.style.width = Math.round(p * 100) + '%'; return !stop && location.hash === at; };
+    show.here = () => location.hash === at; show.title = x => { const el = document.getElementById('rtTitle'); if (el) el.textContent = x; };
+    return show;
+  };
+  // Work one exhibition out and save its recording (with its league result, if it's a match). False = cancelled
+  const rtWork = async (x, xid, show) => {
+    const inp = rtInput(x), rec = await RT.simulate(inp, rtGame, show); if (!rec) return false;
+    const { head, z } = await RT.pack(rec); if (x.leagueId) head.result = lgResultFromBattle(inp.b);
+    if (z.length + JSON.stringify([x.teams, x.map]).length > 950000) throw new Error('this battle is too big to save (try fewer Pokémon or a shorter time limit)');
+    await DB.update(EX(xid), exPack({ phase: 'rt', rt: head, rtz: z, rtSeen: false, battle: DB.DEL })); return true;
+  };
+  // Tell the league these matches are worked out (their results stay hidden until watched or shown)
+  const rtReady = async mids => {
+    const lid = ex.leagueId || id, L = exUnpack(await DB_once(EX(lid))); if (!L?.league) return;
+    for (const m of L.league.matches) if (mids.includes(m.id)) m.ready = true; await DB.update(EX(lid), exPack({ league: L.league, ...(ex.leagueId ? { lastMap: ex.map } : {}) }));
   };
   const drawRT = async () => {
     const rec = ex.rt, z = ex.rtz, seen = !!ex.rtSeen, old = document.getElementById('rtRoot'); if (old?.dataset.seed === String(rec.seed)) return;   // already showing it: don't restart
     app.innerHTML = `<div class="row" style="margin-bottom:12px"><button class="btn small ghost" onclick="go('#/x')">◀ Exhibitions</button><h2 style="margin:0">${esc(ex.name || 'Exhibition')}</h2><div class="spacer"></div>
-      <button class="btn small ghost" id="rtSetup">Back to setup</button><button class="btn small" id="rtAgain">New battle, same teams</button></div>
+      ${ex.leagueId ? `<button class="btn small" onclick="go('#/x/${ex.leagueId}')">Back to the league ▶</button>` : '<button class="btn small ghost" id="rtSetup">Back to setup</button><button class="btn small" id="rtAgain">New battle, same teams</button>'}</div>
       <div id="rtRoot" data-seed="${rec.seed}"></div><div class="muted" style="font-size:.8rem;margin-top:10px">Worked out in ${(rec.ms / 1000).toFixed(2)} s. The ring around each Pokémon is its attack timer.</div>`;
-    document.getElementById('rtSetup').onclick = () => { if (confirm('Back to setup? This recording is thrown away (the teams and map stay).')) upd({ phase: 'setup', rt: DB.DEL, rtz: DB.DEL }); };
-    document.getElementById('rtAgain').onclick = () => { if (confirm('Work out a new battle? This recording is replaced.')) startRT(); };
+    if (!ex.leagueId) document.getElementById('rtSetup').onclick = () => { if (confirm('Back to setup? This recording is thrown away (the teams and map stay).')) upd({ phase: 'setup', rt: DB.DEL, rtz: DB.DEL }); };
+    if (!ex.leagueId) document.getElementById('rtAgain').onclick = () => { if (confirm('Work out a new battle? This recording is replaced.')) startRT(); };
     try { const full = await RT.unpack(rec, z), root = document.getElementById('rtRoot'); if (root?.dataset.seed === String(rec.seed)) RT.play(root, full, { esc, seen, onEnd: () => upd({ rtSeen: true }) }); }
     catch (e) { const root = document.getElementById('rtRoot'); if (root) root.innerHTML = `<div class="card">Couldn't open this recording: ${esc(e.message)}</div>`; }
   };
@@ -6257,7 +6272,7 @@ function screenExhibition(id) {
     const st = ex.settings || {}, teams = ex.teams || [], map = ex.map || exGenMap(24, 16, 'some');
     const zones = st.starts === 'ffa' ? {} : exZones(map, teams, t => exOutCount(ex, t));
     const total = teams.reduce((a, t) => a + (t.roster || []).length, 0);
-    const rt = st.style === 'rt' && !isLeague && !isMatch, hexOnly = rt ? ' style="display:none"' : '';   // options the real-time style doesn't use are hidden (their values are kept for hex battles)
+    const rt = st.style === 'rt', hexOnly = rt ? ' style="display:none"' : '';   // options the real-time style doesn't use are hidden (their values are kept for hex battles)
     const monRow = (t, m, i) => `<div class="unitrow"><span class="ring" style="border-color:${esc(t.color)}">${monImg(m.species, m.shiny, 'spr xs')}</span>
       <div style="flex:1;min-width:0"><div><b>${esc(m.species)}</b>${genderSym(m.gender)} <span class="pill">${{ standard: 'Standard', smogon: 'Smogon', random: 'Random', copy: 'Copy' }[m.source] || ''}</span>${m.source === 'smogon' && m.build ? ` <span class="muted" style="font-size:.8rem">${esc(m.build)}</span>` : ''}${m.copiedFrom ? ` <span class="muted" style="font-size:.8rem">from ${esc(m.copiedFrom)}</span>` : ''}</div>
         <div class="muted" style="font-size:.85rem">${esc(m.nature || '')} · ${esc(lockedAbility(m.final) || m.ability || '')} · ${(m.moves || []).map(esc).join(', ')}</div></div>
@@ -6269,7 +6284,7 @@ function screenExhibition(id) {
     <div class="stack">
       <div class="card stack">
         <label class="field"><span>Name</span><input type="text" id="exName" value="${esc(ex.name || '')}" maxlength="60"></label>
-        ${isLeague || isMatch ? '' : `<div><div class="muted" style="margin-bottom:6px">Battle style</div>${seg(Object.entries(EX_STYLES), st.style || 'hex', 'exbs')}
+        ${isMatch ? '' : `<div><div class="muted" style="margin-bottom:6px">Battle style${isLeague ? ' (every match)' : ''}</div>${seg(Object.entries(EX_STYLES), st.style || 'hex', 'exbs')}
           ${st.style === 'rt' ? `<div class="banner warn" style="margin-top:8px;font-size:.9rem">Watch only: the computer plays every team. The battle is worked out first, then you watch it. Up to ${RT.LIMITS.total} Pokémon in all, on any number of teams. Moves, statuses, abilities, weather and hazards work as in hex battles; area moves go through walls, ranged moves don't.</div>` : ''}</div>`}
         <div class="two">
           <div${locked ? ' hidden' : ''}><div class="muted" style="margin-bottom:6px">Level for everyone</div><div class="row"><input type="number" id="exLv" min="1" max="100" value="${st.level || 50}" style="width:80px"><button class="btn small" id="exLvAll">Set everyone</button></div>
@@ -6379,7 +6394,7 @@ function screenExhibition(id) {
       const ready = teams.filter(t => (t.roster || []).length);
       if (ready.length < 2) return toast('At least two teams need Pokémon');
       if (isLeague) return startLeague(ready);
-      if (st.style === 'rt' && !isMatch) return startRT();
+      if (st.style === 'rt') return startRT();
       const b = exBuildBattle(ex), open = map.cells.length - (map.blocked || []).length, out = Object.values(b.units).filter(u => u.out).length;
       if (out > open) return toast(`${out} Pokémon start out but the map has only ${open} open hexes — make the map bigger or lower "Out at once"`);
       upd({ phase: 'battle', battle: b });
@@ -6423,6 +6438,8 @@ function screenExhibition(id) {
     if (f === 'elim' && (+o.elimOut || 1) >= k) return toast('Teams cut from each heat must be fewer than teams per heat');
     if (f === 'elimination' && (+o.outPerBattle || 1) >= ready.length) return toast('Teams out per battle must be fewer than the number of teams');
     if (f === 'season' && (+o.playoffTeams || 0) > ready.length) return toast(`Only ${ready.length} teams — lower the playoff spots`);
+    if (ex.settings?.style === 'rt') { const big = ready.map(t => t.roster.length).sort((p, q) => q - p).slice(0, f === 'elimination' || (f === 'season' && o.playoffFormat === 'elimination' && (+o.playoffTeams || 0) > k) ? ready.length : k).reduce((p, q) => p + q, 0);
+      if (big > RT.LIMITS.total) return toast(`Real-time battles take up to ${RT.LIMITS.total} Pokémon in all (one match here could have ${big})`); }
     const lg = lgInit({ format: f, perBattle: k, opts: o, teams: ready.map(t => ({ id: t.id, name: t.name })) });
     if (!confirm(`Start ${LG_FORMATS[f]} with ${ready.length} teams? ${ex.rosterMode === 'editable' ? 'Rosters can still be changed between matches.' : 'Rosters are locked from here on.'}`)) return;
     upd({ phase: 'running', perBattle: k, teams: ready, league: lg, lastMap: ex.map });
@@ -6430,16 +6447,44 @@ function screenExhibition(id) {
   const stageName = m => ({ season: 'Season', playoff: 'Playoffs', group: `Group ${String.fromCharCode(65 + (m.group || 0))}`, knockout: 'Knockout' }[m.stage] || '');
   const matchTitle = m => `${stageName(m) ? stageName(m) + ' · ' : ''}Round ${m.round}${m.final ? ' · Final' : ''}${m.bracket === 'L' ? ' · one-loss bracket' : m.bracket === 'W' ? ' · unbeaten bracket' : ''}${m.replayOf ? ' · replay' : ''}`;
   // Play a match: its own exhibition (copies of the teams), made the first time; you pick its map there
+  const makeMatch = async (m, map) => { const x = { name: `${ex.name} · ${matchTitle(m)}`, phase: 'setup', leagueId: id, matchId: m.id, rosterMode: ex.rosterMode || 'locked',
+      settings: { ...clone(ex.settings || {}), outTeams: m.outs && !m.final ? m.outs : 0 }, teams: m.teams.map(tid => clone((ex.teams || []).find(t => t.id === tid))).filter(Boolean), map };
+    m.exId = await DB.add('exhibitions', exPack(x)); return x; };
   const playMatch = async mid => {
     const lg = clone(ex.league), m = lg.matches.find(x => x.id === mid); if (!m) return;
     if (m.exId) return go('#/x/' + m.exId);
-    const teams = m.teams.map(tid => clone((ex.teams || []).find(t => t.id === tid))).filter(Boolean);
-    try {
-      const xid = await DB.add('exhibitions', exPack({ name: `${ex.name} · ${matchTitle(m)}`, phase: 'setup', leagueId: id, matchId: m.id, rosterMode: ex.rosterMode || 'locked',
-        settings: { ...clone(ex.settings || {}), outTeams: m.outs && !m.final ? m.outs : 0 }, teams, map: ex.lastMap || ex.map }));
-      m.exId = xid; await upd({ league: lg }); go('#/x/' + xid);
-    } catch (e) { saveErr(e); }
+    try { await makeMatch(m, ex.lastMap || ex.map); await upd({ league: lg }); go('#/x/' + m.exId); } catch (e) { saveErr(e); }
   };
+  // Real-time leagues: the matches of the round being played (the earliest one with a match left)
+  const roundNow = lg => { const next = lgPlayable(lg); if (!next.length) return []; const r = Math.min(...next.map(m => m.round)), sg = next[0].stage; return next.filter(m => m.stage === sg && m.round === r); };
+  const workRound = async () => {
+    const lg = clone(ex.league), todo = roundNow(lg).filter(m => !m.ready), base = ex.lastMap || ex.map, fresh = !!ex.settings?.newMaps; if (!todo.length) return;
+    const show = rtLoading('Working out the round…'); rtBusy = true;
+    try {
+      for (let i = 0; i < todo.length; i++) {
+        const m = todo[i]; show.title(`Working out match ${i + 1} of ${todo.length}…`); let x;
+        if (m.exId) x = exUnpack(await DB_once(EX(m.exId)));
+        if (!x) { x = await makeMatch(m, fresh ? exGenMap(base.w, base.h, ex.settings?.walls || 'some') : base); await upd({ league: lg }); }
+        const why = rtWhyNot((x.teams || []).filter(t => (t.roster || []).length)); if (why) throw new Error(why);
+        if (!(x.phase === 'rt' && x.rt) && !await rtWork(x, m.exId, p => show((i + p) / todo.length))) break;   // cancelled: the matches already done are kept
+        m.ready = true; await upd({ league: lg });
+      }
+    } catch (e) { saveErr(e); }
+    rtBusy = false; if (show.here()) draw();
+  };
+  // Put results in the table without watching
+  const showResults = async mids => {
+    if (rtBusy) return; rtBusy = true;
+    try {
+      const lg = clone(ex.league); let teams = null, n = 0; const done = [];
+      for (const mid of mids) { const m = lg.matches.find(x => x.id === mid); if (!m || m.result || !m.exId) continue; const d = exUnpack(await DB_once(EX(m.exId))); if (!d?.rt?.result) continue;
+        lgRecord(lg, mid, d.rt.result); n++; done.push(m.exId);
+        if (ex.rosterMode === 'editable') teams = rosterBack(teams || ex.teams, d.teams); }
+      if (n) { await upd({ league: lg, ...(teams ? { teams } : {}) }); for (const x of done) await DB.update(EX(x), { rtSeen: true, recorded: true }); }
+    } catch (e) { saveErr(e); }
+    rtBusy = false; draw();
+  };
+  const rosterBack = (all, played) => (all || []).map(t => { const mt = (played || []).find(x => x.id === t.id); return mt ? { ...t, roster: mt.roster } : t; });
   const drawLeague = () => {
     const lg = ex.league || { matches: [] }, teamOfId = tid => (ex.teams || []).find(t => t.id === tid) || { name: '?', color: '#999' };
     const chip = (tid, place, cut) => { const t = teamOfId(tid); return `<span class="pill" style="${place === 1 ? 'font-weight:800;' : ''}${cut ? 'opacity:.55;' : ''}"><span class="sw" style="background:${esc(t.color)}"></span>${esc(t.name)}${place ? ` · ${ordinal(place)}` : ''}</span>`; };
@@ -6453,18 +6498,27 @@ function screenExhibition(id) {
       return rs.map(r => `<div class="card stack" style="--gap:6px"><h3 style="margin:0">${esc(matchTitle({ stage: sg, round: r, group: ms.find(m => m.round === r)?.group }).replace(/ · Round/, ' · Round'))}</h3>
         ${ms.filter(m => m.round === r).map(m => { const pl = m.result?.placing || {}, order = [...m.teams].sort((p, q) => (pl[p] || 99) - (pl[q] || 99));
           return `<div class="row" style="gap:6px;align-items:center">${order.map(tid => chip(tid, m.bye ? 0 : pl[tid], (m.cut && pl[tid] > m.teams.length - m.cut) || (m.outs && !m.final && (m.result?.out || []).includes(tid)))).join('<span class="muted">vs</span>')}
-            <span class="spacer"></span><span class="muted" style="font-size:.85rem">${m.bye ? 'bye' : m.void ? 'draw — replayed' : m.result ? (m.final ? 'final' : m.cut ? `bottom ${m.cut} out` : m.outs ? `${(m.result.out || []).length || m.outs} out` : 'played') : m.exId ? 'in progress' : 'to play'}</span>
-            ${m.exId && !m.bye ? `<button class="btn small ${m.result ? 'ghost' : 'primary'}" data-lgplay="${m.id}">${m.result ? 'View' : 'Open'}</button>` : !m.result && !m.bye ? `<button class="btn small primary" data-lgplay="${m.id}">Play</button>` : ''}</div>`; }).join('')}</div>`).join(''); }).reverse().join('');
+            <span class="spacer"></span><span class="muted" style="font-size:.85rem">${m.bye ? 'bye' : m.void ? 'draw — replayed' : m.result ? (m.final ? 'final' : m.cut ? `bottom ${m.cut} out` : m.outs ? `${(m.result.out || []).length || m.outs} out` : 'played') : m.ready ? 'ready to watch' : m.exId ? 'in progress' : 'to play'}</span>
+            ${m.ready && !m.result ? `<button class="btn small ghost" data-lgshow="${m.id}">Show result</button>` : ''}
+            ${m.exId && !m.bye ? `<button class="btn small ${m.result ? 'ghost' : 'primary'}" data-lgplay="${m.id}">${m.result ? 'View' : m.ready ? '▶ Watch' : 'Open'}</button>` : !m.result && !m.bye ? `<button class="btn small primary" data-lgplay="${m.id}">Play</button>` : ''}</div>`; }).join('')}</div>`).join(''); }).reverse().join('');
     app.innerHTML = `<div class="row" style="margin-bottom:12px"><button class="btn small ghost" onclick="go('#/x')">◀ Exhibitions</button><div class="spacer"></div>
         <button class="btn small ghost" id="lgReset">Start over</button><button class="btn small ghost" id="lgDel">Delete</button></div>
       <div class="stack">
         <div class="card"><h1 style="margin:0">${esc(ex.name)}</h1><div class="muted">${esc(LG_FORMATS[ex.format] || '')} · ${(ex.teams || []).length} teams${(ex.perBattle || 2) > 2 ? ` · ${ex.perBattle} per battle` : ''} · rosters ${ex.rosterMode === 'editable' ? 'editable' : 'locked'}</div>
           ${champ ? `<div class="banner ok" style="margin-top:10px">🏆 <b>${esc(champ.name)}</b> ${ex.format === 'season' && !lg.ko ? 'top the table' : 'are the champions'}!</div>`
-            : next.length ? `<div class="row" style="margin-top:10px;gap:6px"><b>Next:</b> ${next[0].teams.map(tid => chip(tid)).join('<span class="muted">vs</span>')}<span class="muted">${esc(matchTitle(next[0]))}</span><div class="spacer"></div><button class="btn primary" data-lgplay="${next[0].id}">▶ ${next[0].exId ? 'Open' : 'Play'} next match</button></div>` : ''}</div>
+            : next.length ? `<div class="row" style="margin-top:10px;gap:6px"><b>Next:</b> ${next[0].teams.map(tid => chip(tid)).join('<span class="muted">vs</span>')}<span class="muted">${esc(matchTitle(next[0]))}</span><div class="spacer"></div><button class="btn primary" data-lgplay="${next[0].id}">▶ ${next[0].ready ? 'Watch' : next[0].exId ? 'Open' : 'Play'} next match</button></div>` : ''}
+          ${ex.settings?.style === 'rt' && !champ && next.length ? (() => { const rd = roundNow(lg), left = rd.filter(m => !m.ready).length, wait = rd.length - left; return `<div class="row" style="margin-top:10px;gap:8px">
+            ${left ? `<button class="btn" id="lgWork">⚙ Work out ${rd.length > 1 ? (wait ? `the other ${left}` : `the whole round (${left} matches)`) : 'this match'}</button><label class="row" style="gap:6px"><input type="checkbox" id="lgNewMaps" ${ex.settings?.newMaps ? 'checked' : ''}><span class="muted">New random map for each</span></label>` : ''}
+            ${wait ? `<button class="btn ghost" id="lgShowAll">Show ${wait > 1 ? `all ${wait} results` : 'the result'}</button>` : ''}</div>
+            <div class="muted" style="font-size:.85rem;margin-top:6px">Results stay hidden until you watch a match or tap Show result. The next round opens once every match here is in the table.</div>`; })() : ''}</div>
         ${tables}
         ${rounds}
       </div>`;
     app.querySelectorAll('[data-lgplay]').forEach(x => x.onclick = () => playMatch(x.dataset.lgplay));
+    app.querySelectorAll('[data-lgshow]').forEach(x => x.onclick = () => showResults([x.dataset.lgshow]));
+    const lw = document.getElementById('lgWork'), la = document.getElementById('lgShowAll'), nm = document.getElementById('lgNewMaps');
+    if (lw) lw.onclick = workRound; if (nm) nm.onchange = () => upd({ 'settings.newMaps': nm.checked });
+    if (la) la.onclick = () => showResults(roundNow(lg).filter(m => m.ready).map(m => m.id));
     document.getElementById('lgReset').onclick = async () => { if (!confirm('Start over? Every result is cleared and you go back to setup (teams and rosters stay).')) return;
       for (const m of lg.matches || []) if (m.exId) await DB.remove(EX(m.exId)).catch(() => {});
       upd({ phase: 'setup', league: DB.DEL }); };
@@ -6479,9 +6533,9 @@ function screenExhibition(id) {
     try {
       const L = exUnpack(await DB_once(EX(d.leagueId))); if (!L?.league) return;
       const lg = L.league, m = lg.matches.find(x => x.id === d.matchId); if (!m || m.result) { await upd({ recorded: true }); return; }
-      lgRecord(lg, d.matchId, lgResultFromBattle(d.battle));
+      lgRecord(lg, d.matchId, d.phase === 'rt' ? d.rt.result : lgResultFromBattle(d.battle));
       const patch = { league: lg, lastMap: d.map };
-      if (L.rosterMode === 'editable') patch.teams = (L.teams || []).map(t => { const mt = (d.teams || []).find(x => x.id === t.id); return mt ? { ...t, roster: mt.roster } : t; });
+      if (L.rosterMode === 'editable') patch.teams = rosterBack(L.teams, d.teams);
       await DB.update(EX(d.leagueId), exPack(patch)); await upd({ recorded: true });
       toast(m.void || lg.matches.some(x => x.replayOf === m.id) ? 'Draw — this match will be played again' : 'Result recorded in the league');
     } catch (e) { saveErr(e); } finally { recording = false; }
@@ -6513,7 +6567,7 @@ function screenExhibition(id) {
   });
   draw();   // "Loading…" until the record arrives
   unwatch = DB.watchDoc(path, d0 => { const d = exUnpack(d0); ex = d; if (!(d?.phase === 'battle' && d.battle)) document.getElementById('exBattle')?.remove(); draw();
-    if (d?.leagueId && d.battle?.over && !d.recorded) recordMatch(d); });
+    if (d?.leagueId && !d.recorded && (d.phase === 'rt' ? d.rtSeen && d.rt?.result : d.battle?.over)) recordMatch(d); });
 }
 
 // ---- Settings (saved on this device only) ----

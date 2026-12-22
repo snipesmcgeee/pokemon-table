@@ -194,7 +194,7 @@ const RT = (() => {
           }
         }
         if (mv.name === 'Perish Song') {   // the singer goes down too, so only when it takes more foes with it than teammates (itself included)
-          const heard = us.filter(o => o !== a && on(o) && U(o).v?.perish == null && G.hexDistance(a.hex, o.hex) <= b.songRange), foes = heard.filter(o => o.side !== a.side).length;
+          const heard = us.filter(o => o !== a && on(o) && U(o).v?.perish == null && gap(a, o) <= reachOf(mv) + T.reach), foes = heard.filter(o => o.side !== a.side).length;
           s = foes > heard.length - foes + 1 || (foes && u.hp <= u.maxHp * .3) ? 100.5 : 0; }
         if (smart(a)) { if (mv !== a.plan.mv && mv.category !== 'Status' && (worth(a, c, mv, a.x, a.y) <= 0 || lastStand(a, mv) < 1)) s -= 30; }
         else if (hitsAllies(a, mv)) s -= 30;
@@ -297,7 +297,7 @@ const RT = (() => {
       }
     }
     return { v: VERSION, seed: input.id, w: input.w, h: input.h, walls: mis.blocked.map(k => at(k).map(v => +v.toFixed(2))), dt: T.tick * T.every, dur: +t.toFixed(2), ms: Math.round(performance.now() - started), ...(errs ? { errs } : {}),
-      winner: b.winner || null, why: b.endReason || 'last', ends: { kos: b.ends?.kos || 0 }, teams: b.teams.map(({ id, name, color }) => ({ id, name, color, place: b.placing?.[id] || 0, kos: b.teamKOs?.[id] || 0 })), ev,
+      winner: b.winner || null, why: b.endReason || 'last', ends: { kos: b.ends?.kos || 0 }, outs: (b.outOrder || []).map(o => o.side), teams: b.teams.map(({ id, name, color }) => ({ id, name, color, place: b.placing?.[id] || 0, kos: b.teamKOs?.[id] || 0 })), ev,
       units: us.map(a => ({ side: a.side, ...a.first, dealt: a.dealt, kos: U(a).kos || 0, path: a.path })) };
   }
 
@@ -421,7 +421,7 @@ const RT = (() => {
         $('.rt-log').innerHTML = rec.ev.slice(Math.max(0, n - 90), n).filter(e => e.l).slice(-30).reverse().map(line).join('') || '<span class="muted">Nobody has attacked yet.</span>'; }
       const over = t >= rec.dur, end = $('.rt-end');
       if (over && end.hidden) { const w = teamOf[rec.winner], mvp = [...rec.units].sort((p, q) => q.kos - p.kos || q.dealt - p.dealt)[0];
-        end.innerHTML = `<b style="font-size:1.4rem">${w ? `${esc(w.name)} wins!` : 'Draw.'}</b><span>${rec.why === 'time' ? 'Time ran out (most KOs, then HP left). ' : rec.why === 'kos' ? `First to ${rec.ends?.kos} KOs. ` : ''}Top Pokémon: ${esc(mvp.name)}, ${mvp.kos} KO${mvp.kos === 1 ? '' : 's'} and ${mvp.dealt} damage.</span>${rec.teams.length > 2 ? `<span class="muted" style="margin-top:4px">${[...rec.teams].sort((p, q) => p.place - q.place).map(x => `${x.place}. ${esc(x.name)} (${x.kos} KO${x.kos === 1 ? '' : 's'})`).join(' · ')}</span>` : ''}`; }
+        end.innerHTML = `<b style="font-size:1.4rem">${w ? `${esc(w.name)} wins!` : rec.why === 'out' ? `${(rec.outs || []).map(x => esc(teamOf[x]?.name || '?')).join(' and ')} ${rec.outs?.length === 1 ? 'is' : 'are'} out!` : 'Draw.'}</b><span>${rec.why === 'time' ? 'Time ran out (most KOs, then HP left). ' : rec.why === 'kos' ? `First to ${rec.ends?.kos} KOs. ` : ''}Top Pokémon: ${esc(mvp.name)}, ${mvp.kos} KO${mvp.kos === 1 ? '' : 's'} and ${mvp.dealt} damage.</span>${rec.teams.length > 2 ? `<span class="muted" style="margin-top:4px">${[...rec.teams].sort((p, q) => p.place - q.place).map(x => `${x.place}. ${esc(x.name)} (${x.kos} KO${x.kos === 1 ? '' : 's'})`).join(' · ')}</span>` : ''}`; }
       end.hidden = !over; if (over) { playing = false; if (!ended) { ended = true; if (!seen) onEnd?.(); } }
       $('[data-pp]').textContent = over ? '↺ Watch again' : playing ? '⏸ Pause' : '▶ Play';
     };
