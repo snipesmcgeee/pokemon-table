@@ -7,9 +7,8 @@
    Nothing is decided while you watch, so a battle can be replayed and always comes out the same.
 
    Rules (Jack, Dec 21 2026): no hexes; 1 hex = 1 unit of distance; one attack timer per Pokémon, set by its Speed.
-   Prototype limits: two computer teams, up to 6 each, open map, damage only (no walls, move shapes, statuses or abilities).
-
-   index.html hands in the game's own rules (damage formula, speed table, crits), so they live in one place only. */
+   What a move, status or ability DOES comes from the hex game's own code in index.html, so there is one set of rules.
+   Limits so far: two computer teams, up to 6 each, open map (no walls). */
 const RT = (() => {
   // ---- The dials: change these to tune how a battle feels ----
   const T = {
@@ -19,113 +18,184 @@ const RT = (() => {
     walkSlow: 0.7,       // walking speed of the slowest Pokémon, units a second…
     walkRange: 3,        // …and the fastest walks this many times faster
     stop: 0.5,           // seconds a Pokémon stands still when it attacks
-    think: 0.25,         // how often a Pokémon rethinks its plan
+    think: 0.5,         // how often a Pokémon rethinks its plan
     body: 0.55,          // half a Pokémon's width (they can't overlap)
     reach: 0.15,         // a little slack on every range, so touching counts as range 1
     limit: 300           // time limit in seconds
   };
+  const VERSION = 2;   // goes up when recordings change shape
   const LIMITS = { teams: 2, each: 6 };
   const timerFor = order => order * T.secPerOrder;
   const walkFor = order => T.walkSlow * Math.pow(T.walkRange, (14 - order) / 10);
 
-  // Dice that always give the same rolls for the same seed
-  function dice(seed) {
-    let a = seed >>> 0;
-    const next = () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
-    return n => 1 + Math.floor(next() * n);
-  }
-
   /* ═══ 1. WORK THE BATTLE OUT ═══════════════════════════════════════
-     input = { seed, w, h, teams: [{id, name, color}], units: [{unit, x, y, img, imgFallback, moves: [{mv, range, slow, hits}]}] }
-     rules = { calcDamage, speedOf, tier, crit, multiHit, hitChance }   (from index.html)
-     onProgress(share 0–1) runs now and then; return false from it to cancel (simulate then gives back null). */
-  async function simulate(input, rules, onProgress) {
-    const started = performance.now(), d = dice(input.seed), ev = [];
-    const basic = { mv: { name: 'Basic hit', type: '???', category: 'Physical', power: 40, accuracy: null }, range: 1, slow: 1, hits: 1 };   // when nothing it knows can hurt the target
-    const us = input.units.map((x, i) => {
-      const order = rules.tier(rules.speedOf(x.unit)).order;
-      return { i, u: x.unit, side: x.unit.side, x: x.x, y: x.y, hp: x.unit.maxHp, moves: x.moves, order, wait: timerFor(order), left: timerFor(order), walk: walkFor(order),
-        still: 0, thinkAt: (i % 5) * T.tick, plan: null, dead: false, path: [], dealt: 0, kos: 0, cache: {} };
+     input = { id, b (a battle built by the hex game, everyone placed), cols, rows, w, h }
+     G     = the hex game's own functions (see rtGame in index.html). This file only decides WHERE Pokémon walk, WHEN they act and
+             WHAT they pick; the hex game's code works out what a move, status or ability does.
+     Each Pokémon also always stands "on" the hex nearest to it, because that code thinks in hexes (knockback, hazards, auras).
+     One full attack timer = one turn. onProgress(share) runs now and then; return false to cancel (gives back null). */
+  const d = n => 1 + Math.floor(Math.random() * n);
+  const roll = async (_, dice) => { const values = dice.map(d); return { values, total: values.reduce((a, x) => a + x, 0) }; };
+  async function simulate(input, G, onProgress) {
+    const started = performance.now(), b = input.b, mis = { cells: b.grid.cells, blocked: [], hazards: [] }, ev = [], env = () => ({ b, mis, roll, auto: true, lines: [], keepTurn: false });
+    let t = 0, version = 0, errs = 0;
+    const us = Object.values(b.units).map((u, i) => { const [x, y] = G.at(u.pos), [img, img2] = G.art(u); return { i, id: u.id, side: u.side, x, y, hex: u.pos, armed: false, still: 0, thinkAt: 0, plan: null, pick: null, path: [], dealt: 0, est: {}, seen: { hp: u.hp, tag: '', name: u.name }, first: { name: u.name, lv: u.level, hp: u.maxHp, img, img2 } }; });
+    const U = a => b.units[a.id], who = id => us.find(a => a.id === id), on = a => G.onField(b, U(a)), gap = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
+    // The hex nearest a spot (the map is a rectangle of hexes; odd rows sit half a hex to the right)
+    const hexAt = (x, y) => { let best = null; const r0 = (y - .6) * Math.sqrt(3) / 1.5; for (const r1 of [Math.floor(r0), Math.ceil(r0)]) { const r = Math.max(0, Math.min(input.rows - 1, r1)), c = Math.max(0, Math.min(input.cols - 1, Math.round(x - .5 - (r & 1) / 2))), k = (c - (r - (r & 1)) / 2) + ',' + r, [hx, hy] = G.at(k), g = Math.hypot(hx - x, hy - y); if (!best || g < best.g) best = { g, k }; } return best.k; };
+    const tier = a => G.tierOf(U(a), b).order;
+    const tagOf = u => u.fainted ? '' : [u.status ? u.status.toUpperCase() : '', ...G.boardTags(u)].filter(Boolean).join(' ');
+    let field = '', haz = '';
+
+    // Run a piece of the hex game's code, tidy up what it leaves open, and record what changed
+    async function happen(info, fn) {
+      const n0 = G.logCount(b); let res;
+      try { res = await fn(); for (let i = 0; i < 20 && settle(); i++); } catch (e) { errs++; console.error('Real-time battle', info.m || '', e); }
+      version++;
+      const n = Math.min(200, G.logCount(b) - n0), l = n > 0 ? b.log.slice(-n).map(x => x.replace(/⟦[^⟧]*⟧(— )?/g, '')) : [], hp = [], st = [], nm = [];
+      for (const a of us) { const u = U(a), tag = tagOf(u);
+        if (u.name !== a.seen.name || u.maxHp !== (a.seen.max ?? a.first.hp)) { nm.push([a.i, u.name, u.maxHp, ...G.art(u)]); a.seen.name = u.name; a.seen.max = u.maxHp; }
+        if (u.hp !== a.seen.hp) { hp.push([a.i, u.hp]); if (info.a != null && us[info.a].side !== a.side && u.hp < a.seen.hp) us[info.a].dealt += a.seen.hp - u.hp; a.seen.hp = u.hp; }
+        if (tag !== a.seen.tag) { st.push([a.i, tag]); a.seen.tag = tag; } }
+      const e = { t: +t.toFixed(2), ...info, ...(l.length ? { l } : {}), ...(hp.length ? { hp } : {}), ...(st.length ? { st } : {}), ...(nm.length ? { nm } : {}) };
+      const f = [G.fieldText(b), G.timersText(b)].filter(Boolean).join(' · '); if (f !== field) { field = f; e.f = f; }
+      const hz = (b.hazards || []).map(h => [...G.at(h.hex).map(v => +v.toFixed(2)), h.kind, h.side]), hs = JSON.stringify(hz); if (hs !== haz) { haz = hs; e.hz = hz; }
+      if (Object.keys(e).length > 1) ev.push(e);
+      return res;
+    }
+    // Anything a move left waiting for a trainer's tap is settled here. True = something changed, look again.
+    function settle() {
+      for (const a of us) { const u = U(a); if (u.pos && u.pos !== a.hex) { [a.x, a.y] = G.at(u.pos); a.hex = u.pos; a.plan = null; } }   // pushed, leaped or swapped
+      if (b.over) return false;
+      if (b.choices?.length) { const o = G.choiceOptions(b, b.choices[0]); if (o.length) G.resolveChoice(b, 0, o[0].key); else b.choices.shift(); return true; }
+      for (const a of us) { const u = U(a); if (u.fainted || u.inside) continue;
+        if (!u.out) { u.out = true; u.pos = null; u.meter = 0; }   // everyone is out at once here, so a revived Pokémon comes straight back
+        if (!u.pos) { a.x = Math.max(1, Math.min(input.w - 1, a.x + .6)); a.hex = hexAt(a.x, a.y); [a.x, a.y] = G.at(a.hex); a.armed = false; b.needs = []; G.placeUnit(b, u, a.hex); return true; } }
+      b.needs = []; return false;
+    }
+
+    // ---- Picking what to do ----
+    const reachOf = mv => { const sh = G.shapeOf(mv); return ['line', 'range', 'aoe'].includes(sh.kind) ? Math.max(1, sh.n || 1) : 0; };
+    const est = (a, c, mv) => { const k = c.i + '|' + mv.name, m = a.est[k]; if (m && m[0] === version) return m[1]; const v = G.estDamage(b, U(a), U(c), mv); a.est[k] = [version, v]; return v; };
+    const hitsAllies = (a, mv) => { const sh = G.shapeOf(mv); return sh.kind === 'aoe' && !sh.foes && us.some(c => c !== a && c.side === a.side && on(c) && gap(a, c) <= sh.n + T.reach); };
+    const foesOf = a => us.filter(c => on(c) && G.isEnemy(b, U(a), U(c)));
+    // Who to go for, and with which attack: the most damage for the time it takes (walking there + the attack timer)
+    const choose = G.aiThinking(a => {
+      const u = U(a), usable = G.movesOf(u, b), order = tier(a), walk = walkFor(order), left = a.armed ? 0 : timerFor(Math.max(0, order - u.meter)); let best = null;
+      for (const c of foesOf(a)) for (const mv of usable) {
+        if (mv.category === 'Status' || G.isSelfMove(mv)) continue;
+        const dmg = est(a, c, mv); if (!(dmg > 0)) continue;
+        const range = reachOf(mv), hp = U(c).hp; let v = Math.min(dmg, hp) / (Math.max(left, Math.max(0, gap(a, c) - range) / walk) + timerFor(order));
+        if (dmg >= hp) v *= 1.3;                      // finishing one off is worth more
+        if (a.plan?.c === c) v *= 1.2;                // don't keep changing targets
+        if (hitsAllies(a, mv)) v *= .3;
+        if (!best || v > best.v) best = { v, c, mv, range };
+      }
+      if (best) return best;
+      const c = foesOf(a).sort((p, q) => gap(a, p) - gap(a, q))[0]; return c ? { v: 0, c, mv: null, range: 1 } : null;   // nothing it has does damage: close in anyway
     });
-    const gap = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
-    // Average damage of a move on a target (worked out once per pair: nothing changes stats in this prototype)
-    const expected = (a, b, m, k) => a.cache[b.i + '|' + k] ??= (() => {
-      const hits = Array.isArray(m.hits) ? 3 : m.hits, dmg = rules.calcDamage({ b: null, att: a.u, def: b.u, move: m.mv, roll: 20, crit: false, spread: false }).damage * hits;
-      return dmg * (rules.hitChance(m.mv, a.u, b.u) ?? 100) / 100;
-    })();
-    // Pick the foe and move that do the most damage for the time they take (walking there + the attack timer)
-    const choose = a => {
-      let best = null;
-      for (const b of us) {
-        if (b.dead || b.side === a.side) continue;
-        let opts = a.moves.map((m, k) => ({ m, k, dmg: expected(a, b, m, k) })).filter(o => o.dmg > 0);
-        if (!opts.length) opts = [{ m: basic, k: -1, dmg: expected(a, b, basic, -1) }];
-        for (const o of opts) {
-          const walk = Math.max(0, gap(a, b) - o.m.range) / a.walk, time = Math.max(a.left, walk) + a.wait * o.m.slow;
-          let v = Math.min(o.dmg, b.hp) / time;
-          if (o.dmg >= b.hp) v *= 1.3;                                  // finishing one off is worth more
-          if (a.plan && a.plan.b === b) v *= 1.2;                       // don't keep changing targets
-          if (!best || v > best.v) best = { v, b, m: o.m };
+    // The timer is full: which move this turn? The planned attack, or a status move the hex game's computer scoring likes
+    const pickMove = G.aiThinking(a => {
+      const u = U(a), usable = G.movesOf(u, b), c = a.plan.c, x = U(c), rnd = Math.random; let best = null;
+      for (const mv of usable) {
+        let s;
+        if (mv === a.plan.mv) s = 100 + (est(a, c, mv) >= x.hp ? 4 : 0);
+        else if (mv.category !== 'Status') s = est(a, c, mv) > 0 ? 98 : mv.power ? 90 : 97;
+        else {
+          s = G.aiScore(b, u, mv, x, usable, rnd).s; if (s === 100) s = rnd() < .35 ? 100 : 97.5;   // "might be useful": now and then
+          if (u.v?.lastMove === mv.name) s -= 4;
+          if (G.alreadyHas(b, mv, G.isSelfMove(mv) ? u : x)) s -= 10;
+          if (G.moveAuto(mv).auto === 'no') s -= 20;
         }
+        if (hitsAllies(a, mv)) s -= 30;
+        s += rnd() * .1; if (!best || s > best.s) best = { s, mv };
       }
-      return best;
+      return best && { mv: best.mv, c, at: t };
+    });
+    const targetsFor = (a, mv, c) => {
+      if (G.isSelfMove(mv)) return [];
+      const sh = G.shapeOf(mv), near = us.filter(o => o !== a && on(o) && gap(a, o) <= reachOf(mv) + T.reach).sort((p, q) => gap(a, p) - gap(a, q));
+      if (sh.kind === 'aoe') return near.filter(o => !sh.foes || o.side !== a.side).map(o => o.id);
+      const rd = G.redirectFor({ ...b, noMap: true }, mis, U(a), mv), pull = rd && near.find(o => o.id === rd.id);   // Follow Me, Lightning Rod…
+      if (pull) return [pull.id];
+      const first = near.includes(c) ? [c] : [], n = sh.kind === 'range' ? sh.count || 1 : 1;
+      return [...first, ...near.filter(o => o !== c && o.side !== a.side)].slice(0, n).map(o => o.id);
     };
-    const attack = (a, t) => {
-      const { b, m } = a.plan, mv = m.mv, chance = rules.hitChance(mv, a.u, b.u);
-      a.still = T.stop; a.wait = timerFor(a.order) * m.slow; a.left = a.wait;
-      const e = { t: +t.toFixed(2), a: a.i, b: b.i, m: mv.name, y: mv.type, far: gap(a, b) > 1.6 ? 1 : 0, w: +a.wait.toFixed(2) };
-      if (chance != null && d(100) > chance) { ev.push({ ...e, miss: 1 }); return; }
-      const n = Array.isArray(m.hits) ? (m.hits[0] === 2 && m.hits[1] === 5 ? rules.multiHit(d(20)) : m.hits[0] + d(m.hits[1] - m.hits[0] + 1) - 1) : m.hits;
-      let dmg = 0, crit = false, eff = 1;
-      for (let h = 0; h < n && dmg < b.hp; h++) {
-        const d6 = d(6), d12 = d(12), d20 = d(20), c = rules.crit(mv, d20), r = rules.calcDamage({ b: null, att: a.u, def: b.u, move: mv, roll: d6 + d12 + d20, crit: c, spread: false });
-        dmg += r.damage; crit ||= c; eff = r.eff;
-      }
-      dmg = Math.min(dmg, b.hp); b.hp -= dmg; a.dealt += dmg;
-      if (b.hp <= 0) { b.dead = true; a.kos++; e.ko = 1; }
-      ev.push({ ...e, d: dmg, h: b.hp, ...(crit ? { c: 1 } : {}), ...(eff !== 1 ? { f: eff } : {}) });
+
+    // ---- Turns ----
+    const endTurn = async a => {
+      let extra = false; await happen({}, () => { b.turn ??= { id: a.id, step: 'act' }; extra = G.endTurnWork(b); });
+      if (extra && b.turn && !b.over) { const x = who(b.turn.id), mv = G.getMove(b.turn.forced); if (x && mv && on(x)) await useMove(x, mv, null); }   // Instruct
+      b.turn = null; a.armed = false; a.pick = null; if (!U(a).fainted) U(a).meter = 0;
     };
-    const alive = side => us.some(x => !x.dead && x.side === side), sidesLeft = () => input.teams.filter(t => alive(t.id));
-    let step = 0, t = 0, last = performance.now();
+    const useMove = async (a, mv, c) => {
+      const ids = targetsFor(a, mv, c), c0 = ids.length ? who(ids[0]) : null;
+      await happen({ a: a.i, m: mv.name, y: mv.type, ...(ids.length ? { b: ids.map(id => who(id).i) } : {}), ...(c0 && gap(a, c0) > 1.6 ? { far: 1 } : {}) }, () => G.runMove(env(), U(a), mv, ids, {}));
+      a.still = T.stop;
+    };
+
+    b.log = []; delete b.logN;
+    await happen({}, () => { for (let i = 0; i < 500 && G.aiHousekeeping(b, mis); i++); G.beginBattle(b); });
+    let last = performance.now(), step = 0;
     for (; ; step++) {
       t = step * T.tick;
-      if (step % T.every === 0) for (const a of us) if (!a.dead) a.path.push(Math.round(a.x * 50), Math.round(a.y * 50));
-      if (sidesLeft().length < 2 || t >= T.limit) break;
-      // Everyone acts in the order their timers run out (ties: raw speed, then a coin flip that changes every step)
-      const turn = us.filter(a => !a.dead).sort((p, q) => p.left - q.left || q.u.stats.spe - p.u.stats.spe || ((p.i + step) % 2) - ((q.i + step) % 2));
-      for (const a of turn) {
-        if (a.dead) continue;
-        a.left = Math.max(0, a.left - T.tick);
+      if (step % T.every === 0) for (const a of us) { const u = U(a); if (u.fainted) continue; a.path.push(Math.round(a.x * 50), Math.round(a.y * 50), !on(a) ? -1 : Math.round(20 * Math.min(1, u.meter / tier(a)))); }
+      if (b.over) break;
+      if (t >= T.limit) {   // time: most KOs, then the bigger share of HP left
+        const r = G.exAlive(b).map(sd => ({ sd, s: G.exScore(b, sd) })).sort((p, q) => q.s[0] - p.s[0] || q.s[1] - p.s[1]), tie = r.length > 1 && r[0].s[0] === r[1].s[0] && Math.abs(r[0].s[1] - r[1].s[1]) < 1e-9;
+        await happen({}, () => { G.blog(b, 'Time ran out!'); G.exEnd(b, tie ? null : r[0].sd, 'time'); }); break;
+      }
+      for (const a of us.filter(on).sort((p, q) => G.currentSpeed(U(q), b) - G.currentSpeed(U(p), b) || Math.random() - .5)) {
+        if (b.over) break; if (!on(a)) continue;
+        const u = U(a), order = tier(a);
+        if (a.armed && u.meter < order - .001 && u.meter === 0) { a.armed = false; a.pick = null; }   // flinched: its timer was emptied
+        if (!a.armed) u.meter = Math.min(order, u.meter + T.tick / T.secPerOrder);
         if (a.still > 0) { a.still -= T.tick; continue; }
-        if (!a.plan || a.plan.b.dead || t >= a.thinkAt) { a.plan = choose(a); a.thinkAt = t + T.think; }
+        if (!a.armed && u.meter >= order - 1e-6) {   // the timer is full: its turn starts
+          b.turnsTaken = (b.turnsTaken || 0) + 1; u.turnsN = (u.turnsN || 0) + 1; b.turn = { id: a.id, step: 'act' };
+          const can = await happen({}, () => G.turnStart(b, u, roll));
+          if (b.over) break;
+          if (!on(a) || !can) { if (!u.fainted) await endTurn(a); b.turn = null; a.still = .2; continue; }
+          a.armed = true; a.armedAt = t; a.pick = null; a.plan = null; a.sleepAct = b.turn?.sleepAct; b.turn = null;
+        }
+        if (!a.plan || !on(a.plan.c) || t >= a.thinkAt) { a.plan = choose(a); a.thinkAt = t + T.think; }
         if (!a.plan) continue;
-        const b = a.plan.b, g = gap(a, b);
-        if (g <= a.plan.m.range + T.reach) { if (a.left <= 0) attack(a, t); continue; }
-        let dx = (b.x - a.x) / (g || 1), dy = (b.y - a.y) / (g || 1);
+        if (a.armed) {
+          b.turn = { id: a.id, step: 'act', ...(a.sleepAct ? { sleepAct: true } : {}) };
+          if (!a.pick || !on(a.pick.c) || t - a.pick.at > 1.5) a.pick = pickMove(a);
+          const p = a.pick;
+          if (p && (G.isSelfMove(p.mv) || gap(a, p.c) <= reachOf(p.mv) + T.reach)) { u.meter = 0; await useMove(a, p.mv, p.c); if (!b.over) await endTurn(a); b.turn = null; continue; }
+          b.turn = null;
+          if (t - a.armedAt > timerFor(order)) { await endTurn(a); if (!U(a).fainted) U(a).meter = order; continue; }   // still chasing after a whole timer: that counts as a turn (burn hurts…), but it keeps its attack ready
+        }
+        if (['slp', 'frz'].includes(u.status)) continue;
+        const goal = a.pick || a.plan, c = goal.c, range = (goal.mv && reachOf(goal.mv)) || 1, g = gap(a, c);
+        if (g <= range + T.reach * .5) continue;
+        let dx = (c.x - a.x) / (g || 1), dy = (c.y - a.y) / (g || 1);
         // Someone in the way: lean to one side to go around them
-        for (const o of us) { if (o === a || o === b || o.dead) continue; const ox = o.x - a.x, oy = o.y - a.y, og = Math.hypot(ox, oy) || 1e-6; if (og < T.body * 2 + .3 && (ox * dx + oy * dy) / og > .5) { const s = ox * dy - oy * dx > 0 ? 1 : -1; const px = -dy, py = dx; dx += px * s * .9; dy += py * s * .9; } }
-        const l = Math.hypot(dx, dy) || 1, go = Math.min(a.walk * T.tick, g - a.plan.m.range);
+        for (const o of us) { if (o === a || o === c || !on(o)) continue; const ox = o.x - a.x, oy = o.y - a.y, og = Math.hypot(ox, oy) || 1e-6; if (og < T.body * 2 + .3 && (ox * dx + oy * dy) / og > .5) { const s = ox * dy - oy * dx > 0 ? 1 : -1, px = -dy, py = dx; dx += px * s * .9; dy += py * s * .9; } }
+        const l = Math.hypot(dx, dy) || 1, go = Math.min(walkFor(order) * (u.v?.bound ? .25 : 1) * T.tick, g - range);
         a.x += dx / l * go; a.y += dy / l * go;
       }
       // Nobody overlaps, nobody leaves the map
-      for (let i = 0; i < us.length; i++) { const p = us[i]; if (p.dead) continue;
-        for (let j = i + 1; j < us.length; j++) { const q = us[j]; if (q.dead) continue;
-          let ox = q.x - p.x, oy = q.y - p.y, og = Math.hypot(ox, oy); if (og >= T.body * 2) continue;
-          if (og < 1e-6) { ox = 1; oy = 0; og = 1; }
-          const push = (T.body * 2 - Math.min(og, T.body * 2)) / 2; p.x -= ox / og * push; p.y -= oy / og * push; q.x += ox / og * push; q.y += oy / og * push; } }
-      for (const a of us) { a.x = Math.max(T.body, Math.min(input.w - T.body, a.x)); a.y = Math.max(T.body, Math.min(input.h - T.body, a.y)); }
+      const live = us.filter(on);
+      for (let i = 0; i < live.length; i++) for (let j = i + 1; j < live.length; j++) { const p = live[i], q = live[j]; let ox = q.x - p.x, oy = q.y - p.y, og = Math.hypot(ox, oy); if (og >= T.body * 2) continue;
+        if (og < 1e-6) { ox = 1; oy = 0; og = 1e-6; }
+        const push = (T.body * 2 - og) / 2, k = Math.hypot(ox, oy); p.x -= ox / k * push; p.y -= oy / k * push; q.x += ox / k * push; q.y += oy / k * push; }
+      for (const a of live) {
+        a.x = Math.max(T.body, Math.min(input.w - T.body, a.x)); a.y = Math.max(T.body, Math.min(input.h - T.body, a.y));
+        const k = hexAt(a.x, a.y); if (k === a.hex || b.over) continue;
+        a.hex = U(a).pos = k; if (b.hazards?.some(h => h.hex === k && h.side !== a.side)) await happen({}, () => G.triggerTiles(b, U(a), [k]));   // walked onto a hazard
+      }
       if (performance.now() - last > 40) {   // let the page breathe: update the progress bar, notice a Cancel
-        const lost = 1 - Math.min(...input.teams.map(tm => { const mine = us.filter(x => x.side === tm.id); return mine.reduce((s, x) => s + x.hp, 0) / mine.reduce((s, x) => s + x.u.maxHp, 0); }));
+        const lost = 1 - Math.min(...b.teams.map(tm => G.exScore(b, tm.id)[1]));
         if (onProgress?.(Math.max(lost, t / T.limit)) === false) return null;
         await new Promise(r => setTimeout(r)); last = performance.now();
       }
     }
-    // Who won: the last team standing; at the time limit, most KOs, then the bigger share of HP left
-    const left = sidesLeft(), score = input.teams.map(tm => { const mine = us.filter(x => x.side === tm.id); return { id: tm.id, kos: mine.reduce((s, x) => s + x.kos, 0), hp: mine.reduce((s, x) => s + x.hp, 0) / mine.reduce((s, x) => s + x.u.maxHp, 0) }; });
-    const top = [...score].sort((p, q) => q.kos - p.kos || q.hp - p.hp), draw = top[0].kos === top[1].kos && top[0].hp === top[1].hp;
-    return { v: 1, seed: input.seed, w: input.w, h: input.h, dt: T.tick * T.every, dur: +t.toFixed(2), ms: Math.round(performance.now() - started),
-      winner: left.length === 1 ? left[0].id : draw ? null : top[0].id, why: left.length === 1 ? 'last' : 'time', teams: input.teams, ev,
-      units: us.map((a, i) => ({ side: a.side, name: a.u.name, lv: a.u.level, hp: a.u.maxHp, w: +timerFor(a.order).toFixed(2), img: input.units[i].img, img2: input.units[i].imgFallback, dealt: a.dealt, kos: a.kos, path: a.path })) };
+    return { v: VERSION, seed: input.id, w: input.w, h: input.h, dt: T.tick * T.every, dur: +t.toFixed(2), ms: Math.round(performance.now() - started), ...(errs ? { errs } : {}),
+      winner: b.winner || null, why: b.endReason === 'time' ? 'time' : 'last', teams: b.teams.map(({ id, name, color }) => ({ id, name, color })), ev,
+      units: us.map(a => ({ side: a.side, ...a.first, dealt: a.dealt, kos: U(a).kos || 0, path: a.path })) };
   }
 
   /* ═══ 2. WATCH IT ══════════════════════════════════════════════════
@@ -138,7 +208,7 @@ const RT = (() => {
     const teamOf = Object.fromEntries(rec.teams.map(t => [t.id, t]));
     let t = seen ? rec.dur : 0, playing = !seen, rate = 1, follow = true, shown = -1, last = 0, cam = null, ended = false;
     el.innerHTML = `<div class="rt">
-      <div class="card rt-stage"><svg class="rt-map" preserveAspectRatio="xMidYMid meet"></svg><div class="rt-end" hidden></div></div>
+      <div class="card rt-stage"><svg class="rt-map" preserveAspectRatio="xMidYMid meet"></svg><span class="pill rt-field" hidden></span><div class="rt-end" hidden></div></div>
       <div class="card stack rt-ctl">
         <div class="row"><span class="rt-time"></span><input type="range" class="rt-bar" min="0" max="${rec.dur}" step="0.05" aria-label="Battle time"></div>
         <div class="row"><button class="btn small primary" data-pp></button><button class="btn small" data-back>↺ 5 s</button>
@@ -146,14 +216,14 @@ const RT = (() => {
           <button class="btn small" data-cam></button><div class="spacer"></div><button class="btn small ghost" data-skip>Skip to result</button></div>
       </div>
       <div class="two rt-teams">${rec.teams.map(tm => `<div class="card"><div class="row" style="margin-bottom:8px"><span class="sw" style="background:${esc(tm.color)}"></span><b>${esc(tm.name)}</b><div class="spacer"></div><span class="muted" data-left="${esc(tm.id)}"></span></div>
-        ${rec.units.map((u, i) => u.side !== tm.id ? '' : `<div class="rt-row" data-u="${i}"><span>${esc(u.name)} <span class="muted">Lv ${u.lv}</span></span><span class="muted" data-hp></span><div class="rt-hp"><i></i></div></div>`).join('')}</div>`).join('')}</div>
+        ${rec.units.map((u, i) => u.side !== tm.id ? '' : `<div class="rt-row" data-u="${i}"><span><span data-nm>${esc(u.name)}</span> <span class="muted">Lv ${u.lv}</span><span data-tags></span></span><span class="muted" data-hp></span><div class="rt-hp"><i></i></div></div>`).join('')}</div>`).join('')}</div>
       <div class="card"><h2>What happened</h2><div class="rt-log"></div></div></div>`;
     const $ = s => el.querySelector(s), svg = $('.rt-map'), bar = $('.rt-bar');
     // The ground: faint lines one unit apart, so distances can be read
     const defs = mk('defs', {}, svg), pat = mk('pattern', { id: 'rtgrid', width: 1, height: 1, patternUnits: 'userSpaceOnUse' }, defs);
     mk('path', { d: 'M1 0H0V1', class: 'rt-line' }, pat);
     mk('rect', { width: rec.w, height: rec.h, class: 'rt-ground' }, svg); mk('rect', { width: rec.w, height: rec.h, fill: 'url(#rtgrid)' }, svg);
-    const tokens = mk('g', {}, svg), bars = mk('g', {}, svg), fx = mk('g', {}, svg);
+    const tiles = mk('g', {}, svg), tokens = mk('g', {}, svg), bars = mk('g', {}, svg), fx = mk('g', {}, svg);
     const R = .47, ring = 2 * Math.PI * (R + .07);
     const toks = rec.units.map(u => {
       const g = mk('g', { class: 'rt-tok' }, tokens), color = teamOf[u.side].color;
@@ -163,33 +233,51 @@ const RT = (() => {
       const top = mk('g', {}, bars);   // HP bars are drawn above every token, so a crowd can't hide them
       mk('rect', { x: -.5, y: -.74, width: 1, height: .13, rx: .06, class: 'rt-hpbg' }, top);
       const hp = mk('rect', { x: -.5, y: -.74, width: 1, height: .13, rx: .06 }, top);
-      return { g, top, hp, timer };
+      const st = mk('text', { y: .62, class: 'rt-st' }, top);
+      return { g, top, hp, timer, im, st, href: u.img };
     });
-    const at = (u, time) => { const p = u.path, n = p.length / 2, f = Math.min(n - 1, time / rec.dt), i = Math.floor(f), j = Math.min(n - 1, i + 1), k = f - i; return [(p[i * 2] + (p[j * 2] - p[i * 2]) * k) / 50, (p[i * 2 + 1] + (p[j * 2 + 1] - p[i * 2 + 1]) * k) / 50]; };
-    // Everything at one moment, worked out from the events up to it (so rewinding is just showing an earlier moment)
+    const spot = (u, time) => { const n = u.path.length / 3, f = Math.min(n - 1, Math.max(0, time / rec.dt)), i = Math.floor(f); return [i, Math.min(n - 1, i + 1), f - i]; };
+    const at = (u, time) => { const p = u.path, [i, j, k] = spot(u, time); return [(p[i * 3] + (p[j * 3] - p[i * 3]) * k) / 50, (p[i * 3 + 1] + (p[j * 3 + 1] - p[i * 3 + 1]) * k) / 50]; };
+    const timerAt = (u, time) => { const p = u.path, [i, j, k] = spot(u, time), a = p[i * 3 + 2], b = p[j * 3 + 2]; return a < 0 ? -1 : b < a ? (k > .5 ? Math.max(0, b) : a) / 20 : (a + (b - a) * k) / 20; };   // −1 = off the field (inside Dondozo)
+    // Everything at one moment, worked out from the events up to it. Going forward carries on from the last moment; going back starts over.
+    let S = null;
     const stateAt = time => {
-      const s = rec.units.map(u => ({ hp: u.hp, died: null, lastAt: 0, wait: u.w })); let n = 0;
-      for (const e of rec.ev) { if (e.t > time) break; n++; const a = s[e.a]; a.lastAt = e.t; a.wait = e.w; a.act = e; if (!e.miss) { s[e.b].hp = e.h; if (e.ko) s[e.b].died = e.t; } }
-      return { s, n };
+      if (!S || time < S.t) S = { n: 0, field: '', hz: [], s: rec.units.map(u => ({ hp: u.hp, max: u.hp, name: u.name, img: u.img, img2: u.img2, tag: '', died: null, act: null })) };
+      S.t = time;
+      while (S.n < rec.ev.length && rec.ev[S.n].t <= time) { const e = rec.ev[S.n++];
+        for (const [i, name, max, img, img2] of e.nm || []) Object.assign(S.s[i], { name, max, img, img2 });
+        e.was = Object.fromEntries((e.hp || []).map(([i]) => [i, S.s[i].hp]));
+        for (const [i, h] of e.hp || []) { S.s[i].hp = h; S.s[i].died = h <= 0 ? e.t : null; }
+        for (const [i, g] of e.st || []) S.s[i].tag = g;
+        if (e.a != null) S.s[e.a].act = e; if (e.f != null) S.field = e.f; if (e.hz) S.hz = e.hz; }
+      return S;
     };
-    const line = e => { const A = rec.units[e.a], B = rec.units[e.b], nm = u => `<b style="border-bottom:2px solid ${esc(teamOf[u.side].color)}">${esc(u.name)}</b>`;
-      return `<div><span class="muted">${clock(e.t)}</span> ${nm(A)} used ${esc(e.m)} on ${nm(B)}: ${e.miss ? 'missed' : `${e.d} damage${e.c ? ', critical hit' : ''}${e.f === 0 ? ', no effect' : e.f > 1 ? ', super effective' : e.f < 1 ? ', not very effective' : ''}`}${e.ko ? ` — <b>${esc(B.name)} is knocked out!</b>` : ''}</div>`; };
+    const line = e => `<div${e.a != null ? ` style="border-left-color:${esc(teamOf[rec.units[e.a].side].color)}"` : ''}><span class="muted">${clock(e.t)}</span> ${e.l.map(x => esc(x)).join('<br>')}</div>`;
     const draw = dtReal => {
-      const { s, n } = stateAt(t), pos = rec.units.map(u => at(u, t));
+      const { s, n, field, hz } = stateAt(t), pos = rec.units.map(u => at(u, t));
       rec.units.forEach((u, i) => {
         const k = toks[i], st = s[i], gone = st.died != null ? Math.min(1, (t - st.died) / .6) : 0; let [x, y] = pos[i];
-        if (st.act && !st.act.far && t - st.act.t < .3) { const [bx, by] = at(rec.units[st.act.b], st.act.t), l = Math.hypot(bx - x, by - y) || 1, q = Math.sin((t - st.act.t) / .3 * Math.PI) * .4; x += (bx - x) / l * q; y += (by - y) / l * q; }   // close attacks: a quick lunge
-        k.g.style.display = gone >= 1 ? 'none' : ''; k.g.style.opacity = 1 - gone; k.g.setAttribute('transform', `translate(${x.toFixed(3)} ${y.toFixed(3)}) scale(${(1 - gone * .5).toFixed(2)})`);
-        k.top.style.display = st.hp > 0 ? '' : 'none'; k.top.setAttribute('transform', `translate(${x.toFixed(3)} ${y.toFixed(3)})`);
-        const f = st.hp / u.hp; k.hp.setAttribute('width', Math.max(0, f)); k.hp.setAttribute('class', f > .5 ? 'rt-good' : f > .2 ? 'rt-mid' : 'rt-low');
-        k.timer.setAttribute('stroke-dashoffset', ring * (1 - Math.min(1, (t - st.lastAt) / st.wait)));
+        if (st.act?.b && !st.act.far && t - st.act.t < .3) { const [bx, by] = at(rec.units[st.act.b[0]], st.act.t), l = Math.hypot(bx - x, by - y) || 1, q = Math.sin((t - st.act.t) / .3 * Math.PI) * .4; x += (bx - x) / l * q; y += (by - y) / l * q; }   // close attacks: a quick lunge
+        const fill = timerAt(u, t), away = fill < 0 && st.hp > 0; k.g.style.display = gone >= 1 || away ? 'none' : ''; k.g.style.opacity = /CHG/.test(st.tag) ? .55 : 1 - gone;
+        if (k.href !== st.img) { k.href = st.img; k.im.setAttribute('href', st.img || ''); u.img2 = st.img2; }   // changed form
+        const short = (st.tag.match(/BRN|PSN|TOX|PAR|SLP|FRZ/) || [''])[0]; if (k.st.textContent !== short) k.st.textContent = short; k.g.setAttribute('transform', `translate(${x.toFixed(3)} ${y.toFixed(3)}) scale(${(1 - gone * .5).toFixed(2)})`);
+        k.top.style.display = st.hp > 0 && !away ? '' : 'none'; k.top.setAttribute('transform', `translate(${x.toFixed(3)} ${y.toFixed(3)})`);
+        const f = st.hp / st.max; k.hp.setAttribute('width', Math.max(0, f)); k.hp.setAttribute('class', f > .5 ? 'rt-good' : f > .2 ? 'rt-mid' : 'rt-low');
+        k.timer.setAttribute('stroke-dashoffset', ring * (1 - Math.max(0, fill)));
       });
       // Effects of the last second: shots flying, damage numbers floating up
       let h = '';
-      for (let i = n - 1; i >= 0 && t - rec.ev[i].t < 1; i--) { const e = rec.ev[i], age = t - e.t, [ax, ay] = at(rec.units[e.a], e.t), [bx, by] = at(rec.units[e.b], e.t), c = COLOR[e.y] || '#888';
-        if (e.far && age < .3) { const q = age / .3; h += `<line x1="${ax}" y1="${ay}" x2="${ax + (bx - ax) * q}" y2="${ay + (by - ay) * q}" stroke="${c}" stroke-width=".12" stroke-linecap="round" opacity=".55"/><circle cx="${ax + (bx - ax) * q}" cy="${ay + (by - ay) * q}" r=".2" fill="${c}"/>`; }
-        if (age > (e.far ? .25 : .1)) { if (!e.miss && age < .5) h += `<circle cx="${bx}" cy="${by}" r="${.4 + age}" fill="none" stroke="${c}" stroke-width=".1" opacity="${1 - age * 2}"/>`;
-          h += `<text x="${bx}" y="${by - .95 - age * .6}" class="rt-num${e.c ? ' big' : ''}" opacity="${Math.min(1, 2 - age * 2)}">${e.miss ? 'Miss' : e.f === 0 ? 'No effect' : e.d + (e.c ? '!' : '')}</text>`; } }
+      for (let i = n - 1; i >= 0 && t - rec.ev[i].t < 1; i--) { const e = rec.ev[i], age = t - e.t, c = COLOR[e.y] || '#888', from = e.a != null ? at(rec.units[e.a], e.t) : null, text = (e.l || []).join(' ');
+        if (from && !e.b && age < .5) h += `<circle cx="${from[0]}" cy="${from[1]}" r="${.5 + age * 1.2}" fill="none" stroke="${c}" stroke-width=".08" opacity="${1 - age * 2}"/>`;   // a move on itself or the whole field
+        for (const bi of e.b || []) { const [bx, by] = at(rec.units[bi], e.t);
+          if (e.far && age < .3) { const q = age / .3, x = from[0] + (bx - from[0]) * q, y = from[1] + (by - from[1]) * q; h += `<line x1="${from[0]}" y1="${from[1]}" x2="${x}" y2="${y}" stroke="${c}" stroke-width=".12" stroke-linecap="round" opacity=".55"/><circle cx="${x}" cy="${y}" r=".2" fill="${c}"/>`; }
+          else if (age > .1 && age < .5) h += `<circle cx="${bx}" cy="${by}" r="${.4 + age}" fill="none" stroke="${c}" stroke-width=".1" opacity="${1 - age * 2}"/>`; }
+        if (age > (e.far ? .25 : .1)) { const op = Math.min(1, 2 - age * 2), num = (x, y, words, cls) => { h += `<text x="${x}" y="${y - .95 - age * .6}" class="rt-num${cls}" opacity="${op}">${words}</text>`; };
+          for (const [bi, hp] of e.hp || []) { const [x, y] = at(rec.units[bi], e.t), diff = hp - e.was[bi]; if (diff) num(x, y, diff > 0 ? '+' + diff : -diff + (/critical/i.test(text) ? '!' : ''), diff > 0 ? ' up' : /critical/i.test(text) ? ' big' : ''); }
+          if (e.b && !e.hp && /missed|out of reach|avoids/i.test(text)) { const [x, y] = at(rec.units[e.b[0]], e.t); num(x, y, 'Miss', ''); }
+          else if (e.b && !e.hp && /protect/i.test(text)) { const [x, y] = at(rec.units[e.b[0]], e.t); num(x, y, 'Blocked', ''); } } }
+      const HZ = { spikes: '▲', rocks: '◆', tspikes: '☠', web: '✳' }, hkey = JSON.stringify(hz); if (tiles.dataset.k !== hkey) { tiles.dataset.k = hkey; tiles.innerHTML = hz.map(([x, y, k, sd]) => `<text x="${x}" y="${y + .2}" font-size=".55" text-anchor="middle" class="rt-haz" fill="${esc(teamOf[sd]?.color || '#888')}">${HZ[k] || '▲'}</text>`).join(''); }
+      const fe = $('.rt-field'); fe.hidden = !field; if (fe.textContent !== field) fe.textContent = field;
       fx.innerHTML = h;
       // Camera: follow the ones still standing, or show the whole map
       const live = pos.filter((_, i) => s[i].died == null || t - s[i].died < .6), box = svg.getBoundingClientRect(), shape = (box.width / box.height) || 1.4;
@@ -200,9 +288,9 @@ const RT = (() => {
       svg.setAttribute('viewBox', cam.map(v => v.toFixed(3)).join(' '));
       $('.rt-time').textContent = clock(t) + ' / ' + clock(rec.dur); if (document.activeElement !== bar || playing) bar.value = t;
       if (n !== shown) { shown = n;
-        el.querySelectorAll('[data-u]').forEach(r => { const i = +r.dataset.u, f = s[i].hp / rec.units[i].hp; r.classList.toggle('out', s[i].hp <= 0); r.querySelector('[data-hp]').textContent = s[i].hp > 0 ? `${s[i].hp}/${rec.units[i].hp}` : 'KO'; const b = r.querySelector('i'); b.style.width = f * 100 + '%'; b.className = f > .5 ? 'good' : f > .2 ? 'mid' : 'low'; });
+        el.querySelectorAll('[data-u]').forEach(r => { const i = +r.dataset.u, f = s[i].hp / s[i].max; r.querySelector('[data-nm]').textContent = s[i].name; r.querySelector('[data-tags]').innerHTML = s[i].tag ? s[i].tag.replace(/PER (\d+)/, 'PER$1').split(' ').map(x => `<span class="pill rt-tag">${esc(x)}</span>`).join('') : ''; r.classList.toggle('out', s[i].hp <= 0); r.querySelector('[data-hp]').textContent = s[i].hp > 0 ? `${s[i].hp}/${s[i].max}` : 'KO'; const b = r.querySelector('i'); b.style.width = f * 100 + '%'; b.className = f > .5 ? 'good' : f > .2 ? 'mid' : 'low'; });
         rec.teams.forEach(tm => { const mine = rec.units.map((u, i) => [u, s[i]]).filter(([u]) => u.side === tm.id); el.querySelector(`[data-left="${CSS.escape(tm.id)}"]`).textContent = `${mine.filter(([, x]) => x.hp > 0).length} of ${mine.length} left`; });
-        $('.rt-log').innerHTML = rec.ev.slice(Math.max(0, n - 30), n).reverse().map(line).join('') || '<span class="muted">Nobody has attacked yet.</span>'; }
+        $('.rt-log').innerHTML = rec.ev.slice(0, n).filter(e => e.l).slice(-30).reverse().map(line).join('') || '<span class="muted">Nobody has attacked yet.</span>'; }
       const over = t >= rec.dur, end = $('.rt-end');
       if (over && end.hidden) { const w = teamOf[rec.winner], mvp = [...rec.units].sort((p, q) => q.kos - p.kos || q.dealt - p.dealt)[0];
         end.innerHTML = `<b style="font-size:1.4rem">${w ? `${esc(w.name)} wins!` : 'Draw.'}</b><span>${rec.why === 'time' ? 'Time ran out (most KOs, then HP left). ' : ''}Top Pokémon: ${esc(mvp.name)}, ${mvp.kos} KO${mvp.kos === 1 ? '' : 's'} and ${mvp.dealt} damage.</span>`; }
@@ -220,5 +308,5 @@ const RT = (() => {
     const frame = now => { if (!svg.isConnected) return; const dt = Math.min(.1, (now - (last || now)) / 1000); last = now; if (playing) t = Math.min(rec.dur, t + dt * rate); if (playing || dt) draw(dt); requestAnimationFrame(frame); };
     buttons(); draw(); requestAnimationFrame(frame);
   }
-  return { simulate, play, LIMITS, dials: T };
+  return { simulate, play, LIMITS, VERSION, dials: T };
 })();

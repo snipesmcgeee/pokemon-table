@@ -113,14 +113,17 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
 .rt-timer { fill: none; stroke: var(--ink); stroke-width: .06; opacity: .7; }
 .rt-hpbg { fill: var(--ink); opacity: .35; }
 .rt-good { fill: #43a047; } .rt-mid { fill: #f0a500; } .rt-low { fill: #e53935; }
-.rt-num { font-size: .55px; font-weight: 800; text-anchor: middle; fill: var(--ink); stroke: var(--surface); stroke-width: .12px; paint-order: stroke; } .rt-num.big { font-size: .8px; fill: var(--bad); }
+.rt-num { font-size: .55px; font-weight: 800; text-anchor: middle; fill: var(--ink); stroke: var(--surface); stroke-width: .12px; paint-order: stroke; } .rt-num.up { fill: var(--ok); } .rt-num.big { font-size: .8px; fill: var(--bad); }
 .rt-end { position: absolute; left: 20px; right: 20px; bottom: 20px; padding: 14px 18px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow); display: flex; flex-direction: column; }
 .rt-end[hidden] { display: none; }
 .rt-bar { flex: 1; min-width: 120px; accent-color: var(--accent); } .rt-time { font-variant-numeric: tabular-nums; min-width: 6em; }
 .rt-row { display: grid; grid-template-columns: 1fr auto; gap: 0 8px; font-size: .92rem; margin-top: 8px; } .rt-row.out { opacity: .45; }
 .rt-hp { grid-column: 1 / -1; height: 7px; border-radius: 4px; background: var(--surface-2); overflow: hidden; } .rt-hp i { display: block; height: 100%; }
 .rt-hp .good { background: #43a047; } .rt-hp .mid { background: #f0a500; } .rt-hp .low { background: #e53935; }
-.rt-log { max-height: 260px; overflow: auto; font-size: .92rem; }
+.rt-log > div { padding: 6px 0 6px 10px; border-left: 4px solid var(--line); margin-bottom: 6px; } .rt-tag { font-size: .7rem; padding: 1px 7px; margin-left: 4px; }
+.rt-st { font-size: .3px; font-weight: 800; text-anchor: middle; fill: #fff; stroke: #222; stroke-width: .09px; paint-order: stroke; } .rt-haz { opacity: .75; }
+.rt-field[hidden] { display: none; } .rt-field { position: absolute; top: 18px; left: 20px; }
+.rt-log { max-height: 320px; overflow: auto; font-size: .92rem; }
 .rt-load { height: 14px; border-radius: 7px; background: var(--surface-2); overflow: hidden; } .rt-load i { display: block; height: 100%; width: 0; background: var(--accent); }
 /* Map board */
 .board { width: 100%; height: auto; max-height: 72vh; background: var(--surface-2); border-radius: 12px; display: block; user-select: none; -webkit-user-select: none; touch-action: manipulation; }
@@ -1742,7 +1745,9 @@ const sideLabel = (b, side, players = 'player') => b.teams ? (teamOf(b, side)?.n
 const sideName = (b, u) => b.teams ? sideLabel(b, u.side) : u.side === 'w' ? 'wild' : (b.names?.[u.owner] || 'player');
 
 // End of turn: burn and poison damage, then the next turn.
-function finishTurn(b) {
+function finishTurn(b) { if (!endTurnWork(b)) startTurn(b); }
+// Everything that happens as a turn ends (also used by real-time battles). True = Instruct gave someone an extra action first.
+function endTurnWork(b) {
   const u = b.units[b.turn?.id], bonusTurn = b.turn?.bonus;   // an Instruct extra action isn't a real turn
   if (u && onField(b, u) && !bonusTurn) {
     endOfTurnAbilities(b, u);
@@ -1763,9 +1768,9 @@ function finishTurn(b) {
   weatherForms(b); commanderCheck(b); fieldUnits(b).forEach(x => checkConsumables(b, x));
   if (b.bonus) {   // Instruct: the target takes its extra action now
     const bo = b.bonus, x = b.units[bo.id]; delete b.bonus;
-    if (x && onField(b, x) && !b.over) { b.turn = { id: x.id, step: 'act', roll: null, forced: bo.move, bonus: true }; blog(b, `⟦${x.id}⟧— ${x.name} takes an extra action (Instruct)`); return; }
+    if (x && onField(b, x) && !b.over) { b.turn = { id: x.id, step: 'act', roll: null, forced: bo.move, bonus: true }; blog(b, `⟦${x.id}⟧— ${x.name} takes an extra action (Instruct)`); return true; }
   }
-  startTurn(b);
+  return false;
 }
 // Mews Arena finale: Arceus is knocked out and returns as Arceus (Altered). No KO credit or catch for this first KO.
 function secondPhase(b, v, killer) {
@@ -6127,19 +6132,56 @@ function rtWhyNot(ready) {
   const big = ready.find(t => t.roster.length > RT.LIMITS.each);
   return big ? `The real-time prototype takes up to ${RT.LIMITS.each} Pokémon per team (${big.name} has ${big.roster.length})` : null;
 }
-const rtRules = { calcDamage, speedOf: u => currentSpeed(u, null), tier: speedTier, multiHit: multiHitFromD20, hitChance: (mv, a, d) => hitThreshold(mv, a, d, null),
-  crit: (mv, d20) => critFromD20(mv.fx?.crit === 'always' ? 3 : (mv.fx?.crit || 0), d20) };
-// Setup → what realtime.js needs: 1 hex = 1 unit, everyone out at once, attacks only, each move's reach from its Shape
+// The start of a Pokémon's turn with every roll made at once (the hex game asks for these one tap at a time):
+// recharge, flinch, Truant, then freeze / paralysis / sleep, confusion, infatuation. True = it can use a move.
+async function rtTurnStart(b, u, roll) {
+  if (!beginTurn(b, u)) return false;
+  if (abil(b, u) === 'Truant') { if (ab(u).loaf) { ab(u).loaf = false; blog(b, `${u.name} is loafing around (Truant).`); return false; } ab(u).loaf = true; }
+  if (u.status === 'frz') { if ((await roll('', [100])).total > 20) { blog(b, `${u.name} is frozen solid.`); return false; } u.status = null; blog(b, `${u.name} thawed out!`); }
+  else if (u.status === 'par') { if ((await roll('', [100])).total <= 25) { blog(b, `${u.name} is paralyzed and can't move!`); return false; } }
+  else if (u.status === 'slp') {
+    u.slp = Math.max(0, (u.slp || 1) - (abil(b, u) === 'Early Bird' ? 2 : 1));
+    if (u.slp === 0) { u.status = null; blog(b, `${u.name} woke up! (its turn is still used)`); return false; }
+    blog(b, `${u.name} is fast asleep.`);
+    if (!(u.moves || []).some(m => ['Snore', 'Sleep Talk'].includes(m) && !moveBlockedWhy(b, u, m))) return false;
+    b.turn.sleepAct = true;
+  }
+  if (u.v?.confused) {
+    const cf = u.v.confused;
+    if (cf.left <= 0) { delete u.v.confused; blog(b, `${u.name} snapped out of its confusion!`); }
+    else {
+      cf.left--;
+      if ((await roll('', [100])).total <= 33) {
+        const res = calcDamage({ b, att: u, def: u, move: { name: 'Confusion damage', type: '???', category: 'Physical', power: 40 }, roll: (await roll('', [6, 12, 20])).total, crit: false, spread: false }), dmg = Math.min(u.hp, res.damage);
+        u.hp -= dmg; blog(b, `${u.name} hurt itself in its confusion! −${dmg} HP.`);
+        if (u.hp === 0) { u.koBy = cf.by || null; faint(b, u, null); delete u.koBy; }
+        return false;
+      }
+    }
+  }
+  if (u.v?.love && b.units[u.v.love] && onField(b, b.units[u.v.love]) && (await roll('', [100])).total <= 50) { blog(b, `${u.name} is immobilized by love!`); return false; }
+  return true;
+}
+// Average damage of an attack, accuracy included. Also covers attacks whose power depends on the situation (Low Kick, Return, Super Fang…).
+function rtEstimate(b, att, def, mv) {
+  let dmg = 0;
+  if (mv.power || mv.fx?.fixed) dmg = estDamage(b, att, def, mv);
+  else if (effAgainst(b, att, def, mv) !== 0) { const f = fixedFor(b, att, def, mv), P = f == null ? powerFor(b, att, def, mv) : null; dmg = f ?? (P ? estDamage(b, att, def, { ...mv, power: P }) : 0); }
+  return dmg > 0 ? dmg * (hitThreshold(mv, att, def, b) ?? 100) / 100 : 0;
+}
+// Everything realtime.js borrows from the hex game, so moves, abilities, statuses and weather have one set of rules
+const rtGame = { beginBattle, turnStart: rtTurnStart, endTurnWork, runMove, movesOf, getMove, shapeOf, isSelfMove, estDamage: rtEstimate, aiScore, alreadyHas, moveAuto, redirectFor, aiThinking, tierOf, currentSpeed, fieldUnits, onField, isEnemy,
+  triggerTiles, placeUnit, aiHousekeeping, needsPlacement, resolveChoice, choiceOptions, boardTags, fieldText, timersText, blog, logCount, exEnd, exAlive, exScore,
+  art: u => { const p = getPokemon(u.name); return [spriteUrl(p, u.shiny), spriteFallbackUrl(p, u.shiny)]; },
+  at: k => { const [x, y] = hexCenter(k), U = Math.sqrt(3); return [x / U + .5, y / U + .6]; } };   // a hex's middle in real-time units (1 hex = 1 unit)
+// Setup → what realtime.js needs: the same battle the hex game builds, everyone out at once, each Pokémon on its starting spot.
+// Settings the real-time style hides are switched off here, whatever they were left at for hex battles.
 function rtInput(ex) {
-  const b = exBuildBattle({ ...ex, settings: { ...(ex.settings || {}), out: 0 } }), map = { ...ex.map, blocked: [] }, units = Object.values(b.units), U = Math.sqrt(3);
-  const at = k => { const [x, y] = hexCenter(k); return [x / U + .5, y / U + .6]; }, all = map.cells.map(at);
-  const zones = ex.settings?.starts === 'ffa' ? null : exZones(map, b.teams, t => units.filter(u => u.side === t.id).length), loose = shuffle(map.cells), nth = {};
-  return { seed: randInt(4294967295), w: +(Math.max(...all.map(p => p[0])) + .5).toFixed(2), h: +(Math.max(...all.map(p => p[1])) + .6).toFixed(2), teams: b.teams.map(({ id, name, color }) => ({ id, name, color })),
-    units: units.map(u => { const n = nth[u.side] = (nth[u.side] ?? -1) + 1, [x, y] = at(zones ? zones[u.side][n] : loose.pop()), p = getPokemon(u.name);
-      const moves = u.moves.map(getMove).filter(mv => mv?.power && exMoveValue(u.name, u.level, mv) > 0).map(mv => { const sh = shapeOf(mv);
-        return { mv, range: ['line', 'range', 'aoe'].includes(sh.kind) ? Math.max(1, sh.n || 1) : 1, hits: parseHits(mv.hits),
-          slow: /recharge|charges|first turn|on turn 1|flies up|digs underground|dives|springs up|vanishes|absorbs light/i.test(mv.effect || '') ? 2 : 1 }; });   // charging and recharging moves take two timers
-      return { unit: u, x, y, moves, img: spriteUrl(p, u.shiny), imgFallback: spriteFallbackUrl(p, u.shiny) }; }) };
+  const b = exBuildBattle({ ...ex, settings: { ...(ex.settings || {}), out: 0, livesMode: 'none', turnLimit: 0, koLimit: 0, outTeams: 0 } }), map = { ...ex.map, blocked: [] }, units = Object.values(b.units);
+  b.teams.forEach(t => { t.ai = true; }); b.grid = { cells: map.cells, blocked: [] };
+  const zones = ex.settings?.starts === 'ffa' ? null : exZones(map, b.teams, t => units.filter(u => u.side === t.id).length), loose = shuffle(map.cells), nth = {}, all = map.cells.map(rtGame.at);
+  for (const u of units) { const n = nth[u.side] = (nth[u.side] ?? -1) + 1; u.pos = zones ? zones[u.side][n] : loose.pop(); }
+  return { id: randInt(4294967295), b, cols: map.w, rows: map.h, w: +(Math.max(...all.map(p => p[0])) + .5).toFixed(2), h: +(Math.max(...all.map(p => p[1])) + .6).toFixed(2) };
 }
 // ---- One exhibition: setup, then the battle ----
 function screenExhibition(id) {
@@ -6151,7 +6193,7 @@ function screenExhibition(id) {
     if (!ex) { app.innerHTML = `<div class="card empty">Exhibition not found. <a href="#/x">Back</a></div>`; return; }
     if (ex.kind === 'league' && ex.phase !== 'setup') return drawLeague();
     if (rtBusy) return;   // the loading screen is up
-    if (ex.phase === 'rt' && ex.rt) return drawRT();
+    if (ex.phase === 'rt' && ex.rt?.v === RT.VERSION) return drawRT();   // a recording from an older version goes back to setup
     if (ex.phase === 'battle' && ex.battle) return drawBattle();
     drawSetup();
   };
@@ -6162,7 +6204,7 @@ function screenExhibition(id) {
     app.innerHTML = `<div class="card stack"><h2 style="margin:0">Working out the battle…</h2><div class="rt-load"><i id="rtBar"></i></div><div class="row"><span class="muted">Everything is decided now, then you watch it.</span><div class="spacer"></div><button class="btn small" id="rtStop">Cancel</button></div></div>`;
     document.getElementById('rtStop').onclick = () => { stop = true; };
     try {
-      const rec = await RT.simulate(rtInput(ex), rtRules, p => { const el = document.getElementById('rtBar'); if (el) el.style.width = Math.round(p * 100) + '%'; return !stop && location.hash === here; });
+      const rec = await RT.simulate(rtInput(ex), rtGame, p => { const el = document.getElementById('rtBar'); if (el) el.style.width = Math.round(p * 100) + '%'; return !stop && location.hash === here; });
       if (rec) { if (JSON.stringify(rec).length > 900000) throw new Error('this battle is too big to save'); await DB.update(path, exPack({ phase: 'rt', rt: rec, rtSeen: false })); }
     } catch (e) { saveErr(e); }
     rtBusy = false; if (location.hash === here) draw();
@@ -6213,7 +6255,7 @@ function screenExhibition(id) {
       <div class="card stack">
         <label class="field"><span>Name</span><input type="text" id="exName" value="${esc(ex.name || '')}" maxlength="60"></label>
         ${isLeague || isMatch ? '' : `<div><div class="muted" style="margin-bottom:6px">Battle style</div>${seg(Object.entries(EX_STYLES), st.style || 'hex', 'exbs')}
-          ${st.style === 'rt' ? `<div class="banner warn" style="margin-top:8px;font-size:.9rem">Watch only: 2 computer teams, up to ${RT.LIMITS.each} Pokémon each, all out at once. Attacks do damage only for now. It ends at the last team standing or 5 minutes. Options this style doesn't use yet (walls, lives, turn and KO limits) are hidden until they work here.</div>` : ''}</div>`}
+          ${st.style === 'rt' ? `<div class="banner warn" style="margin-top:8px;font-size:.9rem">Watch only: 2 computer teams, up to ${RT.LIMITS.each} Pokémon each, all out at once. Every move, status, ability, weather and hazard works as in hex battles. It ends at the last team standing or 5 minutes. Options this style doesn't use yet (walls, lives, turn and KO limits) are hidden until they work here.</div>` : ''}</div>`}
         <div class="two">
           <div${locked ? ' hidden' : ''}><div class="muted" style="margin-bottom:6px">Level for everyone</div><div class="row"><input type="number" id="exLv" min="1" max="100" value="${st.level || 50}" style="width:80px"><button class="btn small" id="exLvAll">Set everyone</button></div>
             <div class="muted" style="font-size:.8rem;margin-top:4px">New Pokémon start at this level. Teams and single Pokémon can be changed below.</div></div>
