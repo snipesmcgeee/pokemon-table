@@ -108,7 +108,7 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
 .rt-map { display: block; width: 100%; height: min(62vh, 760px); border-radius: 12px; background: var(--surface-2); }
 @media (max-width: 700px) { .rt-map { height: 46vh; } }
 .rt-ground { fill: var(--surface); stroke: var(--muted); stroke-width: .08; }
-.rt-line { fill: none; stroke: var(--line); stroke-width: .03; }
+.rt-wall path { fill: none; stroke: #8a8f9c; stroke-width: .84; stroke-linecap: round; } .rt-line { fill: none; stroke: var(--line); stroke-width: .03; }
 .rt-disc { fill: var(--surface-2); stroke-width: .09; }
 .rt-timer { fill: none; stroke: var(--ink); stroke-width: .06; opacity: .7; }
 .rt-hpbg { fill: var(--ink); opacity: .35; }
@@ -6170,16 +6170,16 @@ function rtEstimate(b, att, def, mv) {
   return dmg > 0 ? dmg * (hitThreshold(mv, att, def, b) ?? 100) / 100 : 0;
 }
 // Everything realtime.js borrows from the hex game, so moves, abilities, statuses and weather have one set of rules
-const rtGame = { beginBattle, turnStart: rtTurnStart, endTurnWork, runMove, movesOf, getMove, shapeOf, isSelfMove, estDamage: rtEstimate, aiScore, alreadyHas, moveAuto, redirectFor, aiThinking, tierOf, currentSpeed, fieldUnits, onField, isEnemy,
+const rtGame = { beginBattle, turnStart: rtTurnStart, endTurnWork, runMove, movesOf, getMove, shapeOf, isSelfMove, estDamage: rtEstimate, aiScore, alreadyHas, moveAuto, redirectFor, aiThinking, tierOf, currentSpeed, fieldUnits, onField, isEnemy, stepsFrom,
   triggerTiles, placeUnit, aiHousekeeping, needsPlacement, resolveChoice, choiceOptions, boardTags, fieldText, timersText, blog, logCount, exEnd, exAlive, exScore,
   art: u => { const p = getPokemon(u.name); return [spriteUrl(p, u.shiny), spriteFallbackUrl(p, u.shiny)]; },
   at: k => { const [x, y] = hexCenter(k), U = Math.sqrt(3); return [x / U + .5, y / U + .6]; } };   // a hex's middle in real-time units (1 hex = 1 unit)
 // Setup → what realtime.js needs: the same battle the hex game builds, everyone out at once, each Pokémon on its starting spot.
 // Settings the real-time style hides are switched off here, whatever they were left at for hex battles.
 function rtInput(ex) {
-  const b = exBuildBattle({ ...ex, settings: { ...(ex.settings || {}), out: 0, livesMode: 'none', turnLimit: 0, koLimit: 0, outTeams: 0 } }), map = { ...ex.map, blocked: [] }, units = Object.values(b.units);
-  b.teams.forEach(t => { t.ai = true; }); b.grid = { cells: map.cells, blocked: [] };
-  const zones = ex.settings?.starts === 'ffa' ? null : exZones(map, b.teams, t => units.filter(u => u.side === t.id).length), loose = shuffle(map.cells), nth = {}, all = map.cells.map(rtGame.at);
+  const b = exBuildBattle({ ...ex, settings: { ...(ex.settings || {}), out: 0, livesMode: 'none', turnLimit: 0, koLimit: 0, outTeams: 0 } }), map = { ...ex.map, blocked: ex.map.blocked || [] }, units = Object.values(b.units);
+  b.teams.forEach(t => { t.ai = true; }); b.grid = { cells: map.cells, blocked: map.blocked };
+  const zones = ex.settings?.starts === 'ffa' ? null : exZones(map, b.teams, t => units.filter(u => u.side === t.id).length), loose = shuffle(map.cells.filter(k => !map.blocked.includes(k))), nth = {}, all = map.cells.map(rtGame.at);
   for (const u of units) { const n = nth[u.side] = (nth[u.side] ?? -1) + 1; u.pos = zones ? zones[u.side][n] : loose.pop(); }
   return { id: randInt(4294967295), b, cols: map.w, rows: map.h, w: +(Math.max(...all.map(p => p[0])) + .5).toFixed(2), h: +(Math.max(...all.map(p => p[1])) + .6).toFixed(2) };
 }
@@ -6240,7 +6240,7 @@ function screenExhibition(id) {
   const drawSetup = () => {
     const isLeague = ex.kind === 'league', isMatch = !!ex.leagueId, locked = isMatch && ex.rosterMode !== 'editable', fixedTeams = isMatch;
     const st = ex.settings || {}, teams = ex.teams || [], map = ex.map || exGenMap(24, 16, 'some');
-    const zones = st.starts === 'ffa' ? {} : exZones(st.style === 'rt' && !isLeague && !isMatch ? { ...map, blocked: [] } : map, teams, t => st.style === 'rt' && !isLeague && !isMatch ? (t.roster || []).length : exOutCount(ex, t));
+    const zones = st.starts === 'ffa' ? {} : exZones(map, teams, t => st.style === 'rt' && !isLeague && !isMatch ? (t.roster || []).length : exOutCount(ex, t));
     const total = teams.reduce((a, t) => a + (t.roster || []).length, 0);
     const rt = st.style === 'rt' && !isLeague && !isMatch, hexOnly = rt ? ' style="display:none"' : '';   // options the real-time style doesn't use are hidden (their values are kept for hex battles)
     const monRow = (t, m, i) => `<div class="unitrow"><span class="ring" style="border-color:${esc(t.color)}">${monImg(m.species, m.shiny, 'spr xs')}</span>
@@ -6255,7 +6255,7 @@ function screenExhibition(id) {
       <div class="card stack">
         <label class="field"><span>Name</span><input type="text" id="exName" value="${esc(ex.name || '')}" maxlength="60"></label>
         ${isLeague || isMatch ? '' : `<div><div class="muted" style="margin-bottom:6px">Battle style</div>${seg(Object.entries(EX_STYLES), st.style || 'hex', 'exbs')}
-          ${st.style === 'rt' ? `<div class="banner warn" style="margin-top:8px;font-size:.9rem">Watch only: 2 computer teams, up to ${RT.LIMITS.each} Pokémon each, all out at once. Every move, status, ability, weather and hazard works as in hex battles. It ends at the last team standing or 5 minutes. Options this style doesn't use yet (walls, lives, turn and KO limits) are hidden until they work here.</div>` : ''}</div>`}
+          ${st.style === 'rt' ? `<div class="banner warn" style="margin-top:8px;font-size:.9rem">Watch only: 2 computer teams, up to ${RT.LIMITS.each} Pokémon each, all out at once. Every move, status, ability, weather and hazard works as in hex battles. It ends at the last team standing or 5 minutes. Walls block walking and ranged moves; area moves go through them. Options this style doesn't use yet (lives, turn and KO limits) are hidden until they work here.</div>` : ''}</div>`}
         <div class="two">
           <div${locked ? ' hidden' : ''}><div class="muted" style="margin-bottom:6px">Level for everyone</div><div class="row"><input type="number" id="exLv" min="1" max="100" value="${st.level || 50}" style="width:80px"><button class="btn small" id="exLvAll">Set everyone</button></div>
             <div class="muted" style="font-size:.8rem;margin-top:4px">New Pokémon start at this level. Teams and single Pokémon can be changed below.</div></div>
@@ -6287,10 +6287,10 @@ function screenExhibition(id) {
           <label class="field"><span>Height (6–${EX_MAX.h})</span><input type="number" id="exH" min="6" max="${EX_MAX.h}" value="${map.h}"></label>
         </div>
         <div class="two">
-          <div${hexOnly}><div class="muted" style="margin-bottom:6px">Walls</div>${seg(Object.entries(EX_WALLS), st.walls || 'some', 'exwalls')}</div>
+          <div><div class="muted" style="margin-bottom:6px">Walls</div>${seg(Object.entries(EX_WALLS), st.walls || 'some', 'exwalls')}</div>
           <div><div class="muted" style="margin-bottom:6px">Starting spots</div>${seg(Object.entries(EX_STARTS), st.starts || 'zones', 'exstarts')}</div>
         </div>
-        <div class="row"><button class="btn small" id="exMap"${hexOnly}>🎲 New map</button><span class="muted" style="font-size:.85rem">${rt ? (st.starts === 'ffa' ? 'Free for all: everyone starts at a random spot.' : 'Team zones (◆): each team starts in its own area. The hexes here only show the size; the battle has none.') : st.starts === 'ffa' ? 'Free for all: every Pokémon can start on any open hex (the computer scatters its own).' : 'Team zones (◆) are lit when you place; any open hex still works.'}</span></div>
+        <div class="row"><button class="btn small" id="exMap">🎲 New map</button><span class="muted" style="font-size:.85rem">${rt ? (st.starts === 'ffa' ? 'Free for all: everyone starts at a random spot.' : 'Team zones (◆): each team starts in its own area. The hexes here only show the size and the walls; Pokémon walk freely.') : st.starts === 'ffa' ? 'Free for all: every Pokémon can start on any open hex (the computer scatters its own).' : 'Team zones (◆) are lit when you place; any open hex still works.'}</span></div>
         <svg class="board" id="exBoard" data-view="exsetup"></svg>
       </div>
       ${teams.map(t => `<div class="card stack">
@@ -6311,7 +6311,7 @@ function screenExhibition(id) {
       <div class="row">${fixedTeams ? '' : '<button class="btn" id="exTeam">＋ Add team</button>'}<div class="spacer"></div><span class="muted">${total} Pokémon on ${teams.length} teams</span><button class="btn primary" id="exStart">▶ ${isLeague ? 'Start' : 'Start battle'}</button></div>
     </div>
     <datalist id="exSpecies">${exSpeciesList().map(n => `<option value="${esc(n)}">`).join('')}</datalist>`;
-    renderBoard(document.getElementById('exBoard'), { cells: map.cells, blocked: rt ? [] : map.blocked,
+    renderBoard(document.getElementById('exBoard'), { cells: map.cells, blocked: map.blocked,
       tiles: Object.entries(zones).flatMap(([tid, ks]) => ks.map(k => ({ key: k, text: '◆', color: teams.find(t => t.id === tid)?.color || 'var(--accent)' }))) }, null);
     const $ = id2 => document.getElementById(id2), each = (sel, f) => app.querySelectorAll(sel).forEach(x => f(x));
     const teamIdx = tid => teams.findIndex(t => t.id === tid);

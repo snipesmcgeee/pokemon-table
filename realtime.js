@@ -8,7 +8,7 @@
 
    Rules (Jack, Dec 21 2026): no hexes; 1 hex = 1 unit of distance; one attack timer per Pokémon, set by its Speed.
    What a move, status or ability DOES comes from the hex game's own code in index.html, so there is one set of rules.
-   Limits so far: two computer teams, up to 6 each, open map (no walls). */
+   Limits so far: two computer teams, up to 6 each. */
 const RT = (() => {
   // ---- The dials: change these to tune how a battle feels ----
   const T = {
@@ -21,6 +21,8 @@ const RT = (() => {
     think: 0.5,         // how often a Pokémon rethinks its plan
     body: 0.55,          // half a Pokémon's width (they can't overlap)
     reach: 0.15,         // a little slack on every range, so touching counts as range 1
+    wall: 0.82,          // how close a Pokémon's middle can get to the middle of a wall (small enough to fit through a one-hex gap)
+    sight: 0.45,         // how wide a wall is when checking for a clear view
     limit: 300           // time limit in seconds
   };
   const VERSION = 2;   // goes up when recordings change shape
@@ -37,12 +39,31 @@ const RT = (() => {
   const d = n => 1 + Math.floor(Math.random() * n);
   const roll = async (_, dice) => { const values = dice.map(d); return { values, total: values.reduce((a, x) => a + x, 0) }; };
   async function simulate(input, G, onProgress) {
-    const started = performance.now(), b = input.b, mis = { cells: b.grid.cells, blocked: [], hazards: [] }, ev = [], env = () => ({ b, mis, roll, auto: true, lines: [], keepTurn: false });
+    const started = performance.now(), b = input.b, mis = { cells: b.grid.cells, blocked: b.grid.blocked || [], hazards: [] }, ev = [], env = () => ({ b, mis, roll, auto: true, lines: [], keepTurn: false });
     let t = 0, version = 0, errs = 0;
     const us = Object.values(b.units).map((u, i) => { const [x, y] = G.at(u.pos), [img, img2] = G.art(u); return { i, id: u.id, side: u.side, x, y, hex: u.pos, armed: false, still: 0, thinkAt: 0, plan: null, pick: null, path: [], dealt: 0, est: {}, seen: { hp: u.hp, tag: '', name: u.name }, first: { name: u.name, lv: u.level, hp: u.maxHp, img, img2 } }; });
     const U = a => b.units[a.id], who = id => us.find(a => a.id === id), on = a => G.onField(b, U(a)), gap = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
     // The hex nearest a spot (the map is a rectangle of hexes; odd rows sit half a hex to the right)
     const hexAt = (x, y) => { let best = null; const r0 = (y - .6) * Math.sqrt(3) / 1.5; for (const r1 of [Math.floor(r0), Math.ceil(r0)]) { const r = Math.max(0, Math.min(input.rows - 1, r1)), c = Math.max(0, Math.min(input.cols - 1, Math.round(x - .5 - (r & 1) / 2))), k = (c - (r - (r & 1)) / 2) + ',' + r, [hx, hy] = G.at(k), g = Math.hypot(hx - x, hy - y); if (!best || g < best.g) best = { g, k }; } return best.k; };
+    // ---- Walls (Jack's hex rules: you walk around them; ranged moves need a clear view; area moves go through) ----
+    const wallSet = new Set(mis.blocked), walls = mis.blocked.map(G.at), open = mis.cells.filter(k => !wallSet.has(k)), fields = {};
+    // Is the straight line between two spots at least `room` away from the middle of every wall?
+    const clear = (x1, y1, x2, y2, room) => { const dx = x2 - x1, dy = y2 - y1, len = dx * dx + dy * dy || 1e-9; for (const [x, y] of walls) { const k = Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / len)); if ((x1 + dx * k - x) ** 2 + (y1 + dy * k - y) ** 2 < room * room) return false; } return true; };
+    // A clear view: from any part of one Pokémon to the same part of the other (middle, or either side)
+    const sees = (p, q) => { if (!walls.length) return true; const g = gap(p, q) || 1, ox = -(q.y - p.y) / g * .4, oy = (q.x - p.x) / g * .4; return [0, 1, -1].some(k => clear(p.x + ox * k, p.y + oy * k, q.x + ox * k, q.y + oy * k, T.sight)); };
+    const needsView = mv => !!mv && G.shapeOf(mv).kind === 'range';
+    const straight = (a, c) => clear(a.x, a.y, c.x, c.y, T.wall - .02);
+    const stepsTo = hex => fields[hex] ??= G.stepsFrom(mis, hex);          // steps from every hex to this one, around walls
+    const walkDist = (a, c) => !walls.length || straight(a, c) ? gap(a, c) : Math.max(gap(a, c), stepsTo(c.hex).get(a.hex) ?? 999);
+    // Where to head: straight at the target, or the farthest point along the shortest way around that can be walked to directly
+    const heading = (a, c) => {
+      if (!walls.length || straight(a, c)) return [c.x, c.y];
+      const key = a.hex + '>' + c.hex; if (a.way?.key === key) return a.way.to;
+      const f = stepsTo(c.hex); let k = a.hex, to = null;
+      for (let i = 0; i < 40 && f.get(k) > 0; i++) { const [q, r] = k.split(',').map(Number), next = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]].map(([dq, dr]) => (q + dq) + ',' + (r + dr)).find(n => f.get(n) < f.get(k)); if (!next) break; const p = G.at(next); if (to && !clear(a.x, a.y, p[0], p[1], T.wall - .02)) break; to = p; k = next; }
+      a.way = { key, to: to || [c.x, c.y] }; return a.way.to;
+    };
+    const freeHex = (x, y) => { const taken = new Set(us.filter(on).map(a => a.hex)); let best = null; for (const k of open) { if (taken.has(k)) continue; const [hx, hy] = G.at(k), g = Math.hypot(hx - x, hy - y); if (!best || g < best.g) best = { g, k }; } return best.k; };
     const tier = a => G.tierOf(U(a), b).order;
     const tagOf = u => u.fainted ? '' : [u.status ? u.status.toUpperCase() : '', ...G.boardTags(u)].filter(Boolean).join(' ');
     let field = '', haz = '';
@@ -70,7 +91,7 @@ const RT = (() => {
       if (b.choices?.length) { const o = G.choiceOptions(b, b.choices[0]); if (o.length) G.resolveChoice(b, 0, o[0].key); else b.choices.shift(); return true; }
       for (const a of us) { const u = U(a); if (u.fainted || u.inside) continue;
         if (!u.out) { u.out = true; u.pos = null; u.meter = 0; }   // everyone is out at once here, so a revived Pokémon comes straight back
-        if (!u.pos) { a.x = Math.max(1, Math.min(input.w - 1, a.x + .6)); a.hex = hexAt(a.x, a.y); [a.x, a.y] = G.at(a.hex); a.armed = false; b.needs = []; G.placeUnit(b, u, a.hex); return true; } }
+        if (!u.pos) { a.hex = freeHex(a.x, a.y); [a.x, a.y] = G.at(a.hex); a.armed = false; b.needs = []; G.placeUnit(b, u, a.hex); return true; } }
       b.needs = []; return false;
     }
 
@@ -85,7 +106,7 @@ const RT = (() => {
       for (const c of foesOf(a)) for (const mv of usable) {
         if (mv.category === 'Status' || G.isSelfMove(mv)) continue;
         const dmg = est(a, c, mv); if (!(dmg > 0)) continue;
-        const range = reachOf(mv), hp = U(c).hp; let v = Math.min(dmg, hp) / (Math.max(left, Math.max(0, gap(a, c) - range) / walk) + timerFor(order));
+        const range = reachOf(mv), hp = U(c).hp; let v = Math.min(dmg, hp) / (Math.max(left, Math.max(0, walkDist(a, c) - (needsView(mv) && !sees(a, c) ? 1 : range)) / walk) + timerFor(order));
         if (dmg >= hp) v *= 1.3;                      // finishing one off is worth more
         if (a.plan?.c === c) v *= 1.2;                // don't keep changing targets
         if (hitsAllies(a, mv)) v *= .3;
@@ -114,7 +135,7 @@ const RT = (() => {
     });
     const targetsFor = (a, mv, c) => {
       if (G.isSelfMove(mv)) return [];
-      const sh = G.shapeOf(mv), near = us.filter(o => o !== a && on(o) && gap(a, o) <= reachOf(mv) + T.reach).sort((p, q) => gap(a, p) - gap(a, q));
+      const sh = G.shapeOf(mv), near = us.filter(o => o !== a && on(o) && gap(a, o) <= reachOf(mv) + T.reach && (!needsView(mv) || sees(a, o))).sort((p, q) => gap(a, p) - gap(a, q));
       if (sh.kind === 'aoe') return near.filter(o => !sh.foes || o.side !== a.side).map(o => o.id);
       const rd = G.redirectFor({ ...b, noMap: true }, mis, U(a), mv), pull = rd && near.find(o => o.id === rd.id);   // Follow Me, Lightning Rod…
       if (pull) return [pull.id];
@@ -164,17 +185,19 @@ const RT = (() => {
           b.turn = { id: a.id, step: 'act', ...(a.sleepAct ? { sleepAct: true } : {}) };
           if (!a.pick || !on(a.pick.c) || t - a.pick.at > 1.5) a.pick = pickMove(a);
           const p = a.pick;
-          if (p && (G.isSelfMove(p.mv) || gap(a, p.c) <= reachOf(p.mv) + T.reach)) { u.meter = 0; await useMove(a, p.mv, p.c); if (!b.over) await endTurn(a); b.turn = null; continue; }
+          if (p && (G.isSelfMove(p.mv) || gap(a, p.c) <= reachOf(p.mv) + T.reach && (!needsView(p.mv) || sees(a, p.c)))) { u.meter = 0; await useMove(a, p.mv, p.c); if (!b.over) await endTurn(a); b.turn = null; continue; }
           b.turn = null;
           if (t - a.armedAt > timerFor(order)) { await endTurn(a); if (!U(a).fainted) U(a).meter = order; continue; }   // still chasing after a whole timer: that counts as a turn (burn hurts…), but it keeps its attack ready
         }
         if (['slp', 'frz'].includes(u.status)) continue;
         const goal = a.pick || a.plan, c = goal.c, range = (goal.mv && reachOf(goal.mv)) || 1, g = gap(a, c);
-        if (g <= range + T.reach * .5) continue;
-        let dx = (c.x - a.x) / (g || 1), dy = (c.y - a.y) / (g || 1);
+        const seen = !needsView(goal.mv) || sees(a, c); if (g <= range + T.reach * .5 && seen) continue;
+        if (t >= (a.checkAt || 0)) { const was = a.was; a.lean = was && Math.hypot(was[0] - a.x, was[1] - a.y) < .1 ? (Math.random() < .5 ? -1 : 1) : 0; a.was = [a.x, a.y]; a.checkAt = t + .6; }   // stuck behind someone? sidestep
+        const [hx, hy] = heading(a, c), hg = Math.hypot(hx - a.x, hy - a.y) || 1; let dx = (hx - a.x) / hg, dy = (hy - a.y) / hg;
+        if (a.lean) [dx, dy] = [dx * .4 - dy * a.lean, dy * .4 + dx * a.lean];
         // Someone in the way: lean to one side to go around them
         for (const o of us) { if (o === a || o === c || !on(o)) continue; const ox = o.x - a.x, oy = o.y - a.y, og = Math.hypot(ox, oy) || 1e-6; if (og < T.body * 2 + .3 && (ox * dx + oy * dy) / og > .5) { const s = ox * dy - oy * dx > 0 ? 1 : -1, px = -dy, py = dx; dx += px * s * .9; dy += py * s * .9; } }
-        const l = Math.hypot(dx, dy) || 1, go = Math.min(walkFor(order) * (u.v?.bound ? .25 : 1) * T.tick, g - range);
+        const l = Math.hypot(dx, dy) || 1, go = Math.min(walkFor(order) * (u.v?.bound ? .25 : 1) * T.tick, seen && g > range ? g - range : 9);
         a.x += dx / l * go; a.y += dy / l * go;
       }
       // Nobody overlaps, nobody leaves the map
@@ -183,8 +206,9 @@ const RT = (() => {
         if (og < 1e-6) { ox = 1; oy = 0; og = 1e-6; }
         const push = (T.body * 2 - og) / 2, k = Math.hypot(ox, oy); p.x -= ox / k * push; p.y -= oy / k * push; q.x += ox / k * push; q.y += oy / k * push; }
       for (const a of live) {
+        for (const [x, y] of walls) { const ox = a.x - x, oy = a.y - y; if (Math.abs(ox) >= T.wall || Math.abs(oy) >= T.wall) continue; const og = Math.hypot(ox, oy); if (og < T.wall && og > 1e-6) { a.x = x + ox / og * T.wall; a.y = y + oy / og * T.wall; } }
         a.x = Math.max(T.body, Math.min(input.w - T.body, a.x)); a.y = Math.max(T.body, Math.min(input.h - T.body, a.y));
-        const k = hexAt(a.x, a.y); if (k === a.hex || b.over) continue;
+        const k = hexAt(a.x, a.y); if (k === a.hex || wallSet.has(k) || b.over) continue;
         a.hex = U(a).pos = k; if (b.hazards?.some(h => h.hex === k && h.side !== a.side)) await happen({}, () => G.triggerTiles(b, U(a), [k]));   // walked onto a hazard
       }
       if (performance.now() - last > 40) {   // let the page breathe: update the progress bar, notice a Cancel
@@ -193,7 +217,7 @@ const RT = (() => {
         await new Promise(r => setTimeout(r)); last = performance.now();
       }
     }
-    return { v: VERSION, seed: input.id, w: input.w, h: input.h, dt: T.tick * T.every, dur: +t.toFixed(2), ms: Math.round(performance.now() - started), ...(errs ? { errs } : {}),
+    return { v: VERSION, seed: input.id, w: input.w, h: input.h, walls: mis.blocked.map(k => G.at(k).map(v => +v.toFixed(2))), dt: T.tick * T.every, dur: +t.toFixed(2), ms: Math.round(performance.now() - started), ...(errs ? { errs } : {}),
       winner: b.winner || null, why: b.endReason === 'time' ? 'time' : 'last', teams: b.teams.map(({ id, name, color }) => ({ id, name, color })), ev,
       units: us.map(a => ({ side: a.side, ...a.first, dealt: a.dealt, kos: U(a).kos || 0, path: a.path })) };
   }
@@ -223,6 +247,9 @@ const RT = (() => {
     const defs = mk('defs', {}, svg), pat = mk('pattern', { id: 'rtgrid', width: 1, height: 1, patternUnits: 'userSpaceOnUse' }, defs);
     mk('path', { d: 'M1 0H0V1', class: 'rt-line' }, pat);
     mk('rect', { width: rec.w, height: rec.h, class: 'rt-ground' }, svg); mk('rect', { width: rec.w, height: rec.h, fill: 'url(#rtgrid)' }, svg);
+    // Walls: round rocks, joined up where they touch
+    const wg = mk('g', { class: 'rt-wall' }, svg), W = rec.walls || [];
+    W.forEach(([x, y], i) => { mk('path', { d: `M${x} ${y}h.001` }, wg); for (const [x2, y2] of W.slice(i + 1)) if (Math.hypot(x2 - x, y2 - y) < 1.05) mk('path', { d: `M${x} ${y}L${x2} ${y2}` }, wg); });
     const tiles = mk('g', {}, svg), tokens = mk('g', {}, svg), bars = mk('g', {}, svg), fx = mk('g', {}, svg);
     const R = .47, ring = 2 * Math.PI * (R + .07);
     const toks = rec.units.map(u => {
