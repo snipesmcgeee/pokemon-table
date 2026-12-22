@@ -3487,7 +3487,7 @@ async function runMove(env, u, base, targetIds, o = {}) {
     const tz = trueName(b.units[v.hosting] || {}) || '', k = /Droopy/.test(tz) ? 'def' : /Stretchy/.test(tz) ? 'spe' : 'atk';
     blog(b, `Order Up (${tz}): ${applyStages(u, { [k]: 1 }, b, u)}.`);
   }
-  await afterMove(env, u, base, { anyHit, dealtTotal, koCount, firstHit, targets, missedAll, dmgMove });
+  await afterMove(env, u, base, { anyHit, dealtTotal, koCount, firstHit, targets, missedAll, dmgMove, dancer: o.dancer });
   fieldUnits(b).forEach(x => checkConsumables(b, x));
   if (auto.auto === 'partial' && !IMPLEMENTED_PARTS.has(name)) blog(b, `Not automated: ${auto.why} — apply by hand if it happens.`);
   if (notAuto) blog(b, `Rest of ${name} isn't automated (${auto.why || 'custom rule'}) — apply by hand.`);
@@ -6170,7 +6170,10 @@ function rtEstimate(b, att, def, mv) {
   return dmg > 0 ? dmg * (hitThreshold(mv, att, def, b) ?? 100) / 100 : 0;
 }
 // Everything realtime.js borrows from the hex game, so moves, abilities, statuses and weather have one set of rules
-const rtGame = { beginBattle, turnStart: rtTurnStart, endTurnWork, runMove, movesOf, getMove, shapeOf, isSelfMove, estDamage: rtEstimate, aiScore, alreadyHas, moveAuto, redirectFor, aiThinking, tierOf, currentSpeed, fieldUnits, onField, isEnemy, stepsFrom,
+const rtGame = { beginBattle, turnStart: rtTurnStart, endTurnWork, runMove, movesOf, getMove, shapeOf, isSelfMove, estDamage: rtEstimate, aiScore, alreadyHas, moveAuto, redirectFor, aiThinking, tierOf, currentSpeed, fieldUnits, onField, isEnemy, stepsFrom, grounded,
+  selfKO: new Set(['Explosion', 'Self-Destruct', 'Misty Explosion', 'Final Gambit', 'Memento', 'Healing Wish', 'Lunar Dance']),
+  heals: mv => mv.category === 'Status' && isSelfMove(mv) && !!(mv.fx?.heal || WEATHER_HEAL[mv.name] || EX_RECOVER.has(mv.name) || mv.name === 'Rest'),
+  hidden: u => !!(u.v?.charging && SEMI_INVULN[u.v.charging.move]),   // mid-Fly, Dig, Dive…
   triggerTiles, placeUnit, aiHousekeeping, needsPlacement, resolveChoice, choiceOptions, boardTags, fieldText, timersText, blog, logCount, exEnd, exAlive, exScore,
   art: u => { const p = getPokemon(u.name); return [spriteUrl(p, u.shiny), spriteFallbackUrl(p, u.shiny)]; },
   at: k => { const [x, y] = hexCenter(k), U = Math.sqrt(3); return [x / U + .5, y / U + .6]; } };   // a hex's middle in real-time units (1 hex = 1 unit)
@@ -6181,7 +6184,7 @@ function rtInput(ex) {
   b.teams.forEach(t => { t.ai = true; }); b.grid = { cells: map.cells, blocked: map.blocked };
   const zones = ex.settings?.starts === 'ffa' ? null : exZones(map, b.teams, t => units.filter(u => u.side === t.id).length), loose = shuffle(map.cells.filter(k => !map.blocked.includes(k))), nth = {}, all = map.cells.map(rtGame.at);
   for (const u of units) { const n = nth[u.side] = (nth[u.side] ?? -1) + 1; u.pos = zones ? zones[u.side][n] : loose.pop(); }
-  return { id: randInt(4294967295), b, cols: map.w, rows: map.h, w: +(Math.max(...all.map(p => p[0])) + .5).toFixed(2), h: +(Math.max(...all.map(p => p[1])) + .6).toFixed(2) };
+  return { id: randInt(4294967295), b, aiStyle: ex.settings?.aiStyle || 'smart', cols: map.w, rows: map.h, w: +(Math.max(...all.map(p => p[0])) + .5).toFixed(2), h: +(Math.max(...all.map(p => p[1])) + .6).toFixed(2) };
 }
 // ---- One exhibition: setup, then the battle ----
 function screenExhibition(id) {
@@ -6261,9 +6264,9 @@ function screenExhibition(id) {
             <div class="muted" style="font-size:.8rem;margin-top:4px">New Pokémon start at this level. Teams and single Pokémon can be changed below.</div></div>
           <div${hexOnly}><div class="muted" style="margin-bottom:6px">Out at once (per team)</div><div class="row"><input type="number" id="exOut" min="0" max="999" value="${st.out || 0}" style="width:80px"><span class="muted">0 = the whole team</span></div></div>
         </div>
-        <div class="two"${hexOnly}>
-          <div><div class="muted" style="margin-bottom:6px">Dice for Pokémon you play</div>${seg(Object.entries(DICE), st.dice || 'app', 'exdice')}<div class="muted" style="font-size:.8rem;margin-top:4px">Computer Pokémon always roll instantly.</div></div>
-          <div><div class="muted" style="margin-bottom:6px">Computer style</div>${seg(Object.entries(AI_STYLE), st.aiStyle || 'smart', 'exstyle')}</div>
+        <div class="two">
+          <div${hexOnly}><div class="muted" style="margin-bottom:6px">Dice for Pokémon you play</div>${seg(Object.entries(DICE), st.dice || 'app', 'exdice')}<div class="muted" style="font-size:.8rem;margin-top:4px">Computer Pokémon always roll instantly.</div></div>
+          <div><div class="muted" style="margin-bottom:6px">Computer style</div>${seg(Object.entries(AI_STYLE), st.aiStyle || 'smart', 'exstyle')}${rt ? '<div class="muted" style="font-size:.8rem;margin-top:4px">Smart heals when hurt, sets up when it\'s safe, spares teammates, avoids hazards and keeps ranged Pokémon back. Simple mostly charges in.</div>' : ''}</div>
         </div>
         <div><div style="font-weight:650;margin-bottom:6px">Longer battles</div>
           <div class="two">

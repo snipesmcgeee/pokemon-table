@@ -23,6 +23,10 @@ const RT = (() => {
     reach: 0.15,         // a little slack on every range, so touching counts as range 1
     wall: 0.82,          // how close a Pokémon's middle can get to the middle of a wall (small enough to fit through a one-hex gap)
     sight: 0.45,         // how wide a wall is when checking for a clear view
+    healAt: 0.5,         // Smart: heals at or below this share of its HP
+    keepAway: 2.2,       // Smart: a ranged Pokémon backs off from foes closer than this while its timer refills…
+    backOff: 1.5,        // …but only this many units per turn, and at 70% speed, so it can always be caught
+    setUp: 0.25,         // Smart: how often it takes a safe chance to raise its stats
     limit: 300           // time limit in seconds
   };
   const VERSION = 2;   // goes up when recordings change shape
@@ -48,19 +52,30 @@ const RT = (() => {
     // ---- Walls (Jack's hex rules: you walk around them; ranged moves need a clear view; area moves go through) ----
     const wallSet = new Set(mis.blocked), walls = mis.blocked.map(G.at), open = mis.cells.filter(k => !wallSet.has(k)), fields = {};
     // Is the straight line between two spots at least `room` away from the middle of every wall?
-    const clear = (x1, y1, x2, y2, room) => { const dx = x2 - x1, dy = y2 - y1, len = dx * dx + dy * dy || 1e-9; for (const [x, y] of walls) { const k = Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / len)); if ((x1 + dx * k - x) ** 2 + (y1 + dy * k - y) ** 2 < room * room) return false; } return true; };
+    const clear = (x1, y1, x2, y2, room, what = walls) => { const dx = x2 - x1, dy = y2 - y1, len = dx * dx + dy * dy || 1e-9; for (const [x, y] of what) { const k = Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / len)); if ((x1 + dx * k - x) ** 2 + (y1 + dy * k - y) ** 2 < room * room) return false; } return true; };
     // A clear view: from any part of one Pokémon to the same part of the other (middle, or either side)
     const sees = (p, q) => { if (!walls.length) return true; const g = gap(p, q) || 1, ox = -(q.y - p.y) / g * .4, oy = (q.x - p.x) / g * .4; return [0, 1, -1].some(k => clear(p.x + ox * k, p.y + oy * k, q.x + ox * k, q.y + oy * k, T.sight)); };
     const needsView = mv => !!mv && G.shapeOf(mv).kind === 'range';
     const straight = (a, c) => clear(a.x, a.y, c.x, c.y, T.wall - .02);
     const stepsTo = hex => fields[hex] ??= G.stepsFrom(mis, hex);          // steps from every hex to this one, around walls
     const walkDist = (a, c) => !walls.length || straight(a, c) ? gap(a, c) : Math.max(gap(a, c), stepsTo(c.hex).get(a.hex) ?? 999);
+    // Smart Pokémon walk around hazard tiles that would hurt them, unless the detour is more than about 3 steps
+    const smart = a => (input.style?.[a.side] ?? input.aiStyle ?? 'smart') !== 'simple';
+    const badTiles = a => !smart(a) || !b.hazards?.length ? [] : b.hazards.filter(h => h.side !== a.side && (h.kind === 'rocks' || G.grounded(b, U(a)))).map(h => h.hex);
+    const NEXT = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]], beside = k => { const [q, r] = k.split(',').map(Number); return NEXT.map(([dq, dr]) => (q + dq) + ',' + (r + dr)); }, openSet = new Set(open);
+    const careful = (hex, bad) => {   // like stepsTo, but stepping on a bad tile counts as 4 steps
+      const dist = new Map([[hex, 0]]), cost = new Set(bad), rows = [[hex]];
+      for (let s = 0; s < rows.length; s++) for (const k of rows[s] || []) { if (dist.get(k) !== s) continue; const c = s + (cost.has(k) ? 4 : 1); for (const n of beside(k)) if (openSet.has(n) && c < (dist.get(n) ?? Infinity)) { dist.set(n, c); (rows[c] ??= []).push(n); } }
+      return dist;
+    };
     // Where to head: straight at the target, or the farthest point along the shortest way around that can be walked to directly
     const heading = (a, c) => {
-      if (!walls.length || straight(a, c)) return [c.x, c.y];
-      const key = a.hex + '>' + c.hex; if (a.way?.key === key) return a.way.to;
-      const f = stepsTo(c.hex); let k = a.hex, to = null;
-      for (let i = 0; i < 40 && f.get(k) > 0; i++) { const [q, r] = k.split(',').map(Number), next = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]].map(([dq, dr]) => (q + dq) + ',' + (r + dr)).find(n => f.get(n) < f.get(k)); if (!next) break; const p = G.at(next); if (to && !clear(a.x, a.y, p[0], p[1], T.wall - .02)) break; to = p; k = next; }
+      const bad = badTiles(a).filter(k => k !== c.hex && k !== a.hex), spots = bad.map(G.at);
+      const safe = (x, y) => clear(a.x, a.y, x, y, T.wall - .02) && (!spots.length || clear(a.x, a.y, x, y, .6, spots));
+      if (safe(c.x, c.y)) return [c.x, c.y];
+      const key = a.hex + '>' + c.hex + '|' + bad.join(' '); if (a.way?.key === key) return a.way.to;
+      const f = bad.length ? careful(c.hex, bad) : stepsTo(c.hex); let k = a.hex, to = null;
+      for (let i = 0; i < 40 && f.get(k) > 0; i++) { const next = beside(k).filter(n => f.get(n) < f.get(k)).sort((p, q) => f.get(p) - f.get(q))[0]; if (!next) break; const p = G.at(next); if (to && !safe(p[0], p[1])) break; to = p; k = next; }
       a.way = { key, to: to || [c.x, c.y] }; return a.way.to;
     };
     const freeHex = (x, y) => { const taken = new Set(us.filter(on).map(a => a.hex)); let best = null; for (const k of open) { if (taken.has(k)) continue; const [hx, hy] = G.at(k), g = Math.hypot(hx - x, hy - y); if (!best || g < best.g) best = { g, k }; } return best.k; };
@@ -100,6 +115,22 @@ const RT = (() => {
     const est = (a, c, mv) => { const k = c.i + '|' + mv.name, m = a.est[k]; if (m && m[0] === version) return m[1]; const v = G.estDamage(b, U(a), U(c), mv); a.est[k] = [version, v]; return v; };
     const hitsAllies = (a, mv) => { const sh = G.shapeOf(mv); return sh.kind === 'aoe' && !sh.foes && us.some(c => c !== a && c.side === a.side && on(c) && gap(a, c) <= sh.n + T.reach); };
     const foesOf = a => us.filter(c => on(c) && G.isEnemy(b, U(a), U(c)));
+    // How dangerous a Pokémon is: the share of a foe's HP its best attack takes, per second (averaged over its foes)
+    const threat = c => { if (c.thr?.[0] === version) return c.thr[1]; const fs = foesOf(c), ms = G.movesOf(U(c), b).filter(m => m.category !== 'Status');
+      const v = fs.length ? fs.reduce((s, o) => s + Math.min(1, Math.max(0, ...ms.map(m => est(c, o, m))) / U(o).hp), 0) / fs.length / timerFor(tier(c)) : 0; c.thr = [version, v + .02]; return c.thr[1]; };
+    // Smart: what a move is worth fired from a spot = the share of remaining HP it takes from every foe it reaches, times how dangerous
+    // that foe is (so the team finishes off weakened, dangerous foes first), minus the same for teammates (they count a bit more)
+    const worth = (a, c, mv, x, y) => {
+      const sh = G.shapeOf(mv), cap = o => Math.min(1, est(a, o, mv) / U(o).hp) * threat(o), kill = o => est(a, o, mv) >= U(o).hp ? 1.3 : 1;
+      if (sh.kind !== 'aoe') { let v = cap(c) * kill(c); if (sh.kind === 'range' && sh.count > 1) for (const o of foesOf(a).filter(o => o !== c && Math.hypot(o.x - x, o.y - y) <= sh.n).slice(0, sh.count - 1)) v += cap(o) * kill(o); return v; }
+      let v = 0; for (const o of us) { if (o === a || !on(o)) continue; const inside = Math.hypot(o.x - x, o.y - y) <= sh.n + T.reach; if (o === c || (inside && G.isEnemy(b, U(a), U(o)))) v += cap(o) * kill(o); else if (inside && !sh.foes) v -= cap(o) * 1.3 * kill(o); }
+      return v;
+    };
+    // Self-KO moves: only when nearly down, or when they take out at least two foes. Never as the last one standing.
+    const lastStand = (a, mv) => { if (!G.selfKO.has(mv.name)) return 1; if (us.filter(o => on(o) && o.side === a.side).length < 2) return .02;
+      const u = U(a), n = G.shapeOf(mv).n || 1, kills = foesOf(a).filter(o => gap(a, o) <= n + T.reach && est(a, o, mv) >= U(o).hp).length; return u.hp <= u.maxHp * .3 || kills >= 2 ? 1 : .02; };
+    // The most damage one foe nearby could do to it with its next attack
+    const danger = a => Math.max(0, ...foesOf(a).filter(o => gap(a, o) <= 7).map(o => Math.max(0, ...G.movesOf(U(o), b).filter(m => m.category !== 'Status' && gap(a, o) <= reachOf(m) + 2).map(m => est(o, a, m)))));
     // Who to go for, and with which attack: the most damage for the time it takes (walking there + the attack timer)
     const choose = G.aiThinking(a => {
       const u = U(a), usable = G.movesOf(u, b), order = tier(a), walk = walkFor(order), left = a.armed ? 0 : timerFor(Math.max(0, order - u.meter)); let best = null;
@@ -109,7 +140,13 @@ const RT = (() => {
         const range = reachOf(mv), hp = U(c).hp; let v = Math.min(dmg, hp) / (Math.max(left, Math.max(0, walkDist(a, c) - (needsView(mv) && !sees(a, c) ? 1 : range)) / walk) + timerFor(order));
         if (dmg >= hp) v *= 1.3;                      // finishing one off is worth more
         if (a.plan?.c === c) v *= 1.2;                // don't keep changing targets
-        if (hitsAllies(a, mv)) v *= .3;
+        if (smart(a)) {
+          const close = Math.max(0, gap(a, c) - range), g = gap(a, c) || 1, w = worth(a, c, mv, a.x + (c.x - a.x) / g * close, a.y + (c.y - a.y) / g * close);
+          if (w <= 0) continue;
+          v = w / (Math.max(left, Math.max(0, walkDist(a, c) - (needsView(mv) && !sees(a, c) ? 1 : range)) / walk) + timerFor(order)) * lastStand(a, mv) * (a.plan?.c === c ? 1.2 : 1);
+          if (G.hidden(U(c))) v *= .2; else if (U(c).v?.protect) v *= .4;      // up in the air, underground, or protecting itself
+          if (a.avoid?.name === mv.name && t < a.avoid.until) v *= .05;
+        } else if (hitsAllies(a, mv)) v *= .3;
         if (!best || v > best.v) best = { v, c, mv, range };
       }
       if (best) return best;
@@ -123,12 +160,22 @@ const RT = (() => {
         if (mv === a.plan.mv) s = 100 + (est(a, c, mv) >= x.hp ? 4 : 0);
         else if (mv.category !== 'Status') s = est(a, c, mv) > 0 ? 98 : mv.power ? 90 : 97;
         else {
-          s = G.aiScore(b, u, mv, x, usable, rnd).s; if (s === 100) s = rnd() < .35 ? 100 : 97.5;   // "might be useful": now and then
+          s = G.aiScore(b, u, mv, x, usable, rnd).s; const hit = a.plan.mv ? est(a, c, a.plan.mv) / x.hp : 0; if (s === 100) s = rnd() < (smart(a) && hit > .3 ? .08 : .35) ? 100 : 97.5;   // "might be useful": now and then
           if (u.v?.lastMove === mv.name) s -= 4;
           if (G.alreadyHas(b, mv, G.isSelfMove(mv) ? u : x)) s -= 10;
           if (G.moveAuto(mv).auto === 'no') s -= 20;
+          if (smart(a)) {
+            const share = u.hp / u.maxHp, up = Object.entries(mv.fx?.user || {}).filter(([, n]) => n > 0);
+            if (G.selfKO.has(mv.name)) s = share <= .25 && rnd() < .5 ? 100.5 : 80;                             // Memento, Healing Wish
+            else if (G.heals(mv)) s = share <= T.healAt && u.v?.lastMove !== mv.name && danger(a) < u.maxHp * .45 && hit < 1 ? 103 : share < .7 ? 97 : 80;   // heal when hurt (not if the next hit undoes it, or it can finish its target), never twice in a row
+            else if (up.length && G.isSelfMove(mv)) {                                                            // set up only when the next hit wouldn't hurt much
+              const high = Math.max(...up.map(([k]) => u.stages?.[k] || 0)), left = u.hp - danger(a);
+              s = high < 2 && share >= .6 && left > u.maxHp * .4 && hit < .6 ? (rnd() < T.setUp ? 101 : 97) : 85;
+            }
+          }
         }
-        if (hitsAllies(a, mv)) s -= 30;
+        if (smart(a)) { if (mv !== a.plan.mv && mv.category !== 'Status' && (worth(a, c, mv, a.x, a.y) <= 0 || lastStand(a, mv) < 1)) s -= 30; }
+        else if (hitsAllies(a, mv)) s -= 30;
         s += rnd() * .1; if (!best || s > best.s) best = { s, mv };
       }
       return best && { mv: best.mv, c, at: t };
@@ -147,7 +194,7 @@ const RT = (() => {
     const endTurn = async a => {
       let extra = false; await happen({}, () => { b.turn ??= { id: a.id, step: 'act' }; extra = G.endTurnWork(b); });
       if (extra && b.turn && !b.over) { const x = who(b.turn.id), mv = G.getMove(b.turn.forced); if (x && mv && on(x)) await useMove(x, mv, null); }   // Instruct
-      b.turn = null; a.armed = false; a.pick = null; if (!U(a).fainted) U(a).meter = 0;
+      b.turn = null; a.armed = false; a.pick = null; a.backed = 0; if (!U(a).fainted) U(a).meter = 0;
     };
     const useMove = async (a, mv, c) => {
       const ids = targetsFor(a, mv, c), c0 = ids.length ? who(ids[0]) : null;
@@ -185,11 +232,21 @@ const RT = (() => {
           b.turn = { id: a.id, step: 'act', ...(a.sleepAct ? { sleepAct: true } : {}) };
           if (!a.pick || !on(a.pick.c) || t - a.pick.at > 1.5) a.pick = pickMove(a);
           const p = a.pick;
+          if (p && smart(a) && G.shapeOf(p.mv).kind === 'aoe' && p.mv.category !== 'Status' && t - a.armedAt < timerFor(order) && gap(a, p.c) <= reachOf(p.mv) + T.reach && worth(a, p.c, p.mv, a.x, a.y) <= 0) {   // it would hurt its own team more: rethink
+            a.avoid = { name: p.mv.name, until: t + 1.5 }; a.pick = null; a.plan = null; a.thinkAt = 0; b.turn = null; continue; }
           if (p && (G.isSelfMove(p.mv) || gap(a, p.c) <= reachOf(p.mv) + T.reach && (!needsView(p.mv) || sees(a, p.c)))) { u.meter = 0; await useMove(a, p.mv, p.c); if (!b.over) await endTurn(a); b.turn = null; continue; }
           b.turn = null;
           if (t - a.armedAt > timerFor(order)) { await endTurn(a); if (!U(a).fainted) U(a).meter = order; continue; }   // still chasing after a whole timer: that counts as a turn (burn hurts…), but it keeps its attack ready
         }
         if (['slp', 'frz'].includes(u.status)) continue;
+        // Smart ranged Pokémon give ground while their timer refills
+        if (!a.armed && smart(a) && a.plan.mv && a.plan.range >= 3 && (a.backed || 0) < T.backOff && !u.v?.bound) {
+          const near = foesOf(a).filter(o => gap(a, o) < T.keepAway);
+          if (near.length) { let ox = 0, oy = 0; for (const o of near) { const g = gap(a, o) || 1; ox += (a.x - o.x) / g / g; oy += (a.y - o.y) / g / g; }
+            const l = Math.hypot(ox, oy) || 1, go = walkFor(order) * .7 * T.tick, nx = a.x + ox / l * go, ny = a.y + oy / l * go, k = hexAt(nx, ny);
+            if (l > .05 && gap({ x: nx, y: ny }, a.plan.c) <= a.plan.range && (!needsView(a.plan.mv) || sees({ x: nx, y: ny }, a.plan.c)) && !badTiles(a).includes(k)) { a.x = nx; a.y = ny; a.backed = (a.backed || 0) + go; }
+            continue; }
+        }
         const goal = a.pick || a.plan, c = goal.c, range = (goal.mv && reachOf(goal.mv)) || 1, g = gap(a, c);
         const seen = !needsView(goal.mv) || sees(a, c); if (g <= range + T.reach * .5 && seen) continue;
         if (t >= (a.checkAt || 0)) { const was = a.was; a.lean = was && Math.hypot(was[0] - a.x, was[1] - a.y) < .1 ? (Math.random() < .5 ? -1 : 1) : 0; a.was = [a.x, a.y]; a.checkAt = t + .6; }   // stuck behind someone? sidestep
