@@ -124,7 +124,7 @@ const RT = (() => {
         const asked = (b.needs || []).filter(n => n.side === tm.id), want = Math.min(room, bench.length);
         if (asked.length < want) b.needs = [...(b.needs || []), { side: tm.id, owner: bench[0].owner }];
         else if (asked.length > want) b.needs = b.needs.filter(n => n !== asked.at(-1)); }
-      return b.started ? G.aiHousekeeping(b, mis) : false;   // the hex game's own computer: healthiest one first, into its team's starting area
+      return b.started ? G.aiHousekeeping(b, mis) : false;   // the hex game's own computer: next in the team builder's order, into its team's starting area
     }
 
     // ---- Picking what to do ----
@@ -193,6 +193,9 @@ const RT = (() => {
             }
           }
         }
+        if (mv.name === 'Perish Song') {   // the singer goes down too, so only when it takes more foes with it than teammates (itself included)
+          const heard = us.filter(o => o !== a && on(o) && U(o).v?.perish == null && G.hexDistance(a.hex, o.hex) <= b.songRange), foes = heard.filter(o => o.side !== a.side).length;
+          s = foes > heard.length - foes + 1 || (foes && u.hp <= u.maxHp * .3) ? 100.5 : 0; }
         if (smart(a)) { if (mv !== a.plan.mv && mv.category !== 'Status' && (worth(a, c, mv, a.x, a.y) <= 0 || lastStand(a, mv) < 1)) s -= 30; }
         else if (hitsAllies(a, mv)) s -= 30;
         s += rnd() * .1; if (!best || s > best.s) best = { s, mv };

@@ -3844,7 +3844,7 @@ async function selfOrFieldMove(env, u, base, targetIds) {
   if (HAZARD_MOVES[name] && base.category === 'Status') return startTiles(env, u, HAZARD_MOVES[name]) ? 'done' : 'done';
   switch (name) {
     case 'Haze': for (const x of fieldUnits(b)) { x.stages = keepBoosts(b, x, u, Object.fromEntries(STAGE_KEYS.map(k => [k, 0]))); if (stickyHeld(b, x, u)) blog(b, `${x.name}'s Sticky Hold keeps its boosts.`); } blog(b, 'All stat changes were removed.'); return 'done';
-    case 'Perish Song': { let n = 0; for (const x of fieldUnits(b)) if (x.v?.perish == null && abil(b, x) !== 'Soundproof') { vol(x).perish = 3; vol(x).perishBy = u.id; n++; } blog(b, n ? 'Everyone who heard the song will faint in 3 turns!' : 'But it failed.'); return 'done'; }
+    case 'Perish Song': { let n = 0; for (const x of fieldUnits(b)) if (x.v?.perish == null && abil(b, x) !== 'Soundproof' && (!b.songRange || hexDistance(u.pos, x.pos) <= b.songRange)) { vol(x).perish = 3; vol(x).perishBy = u.id; n++; } blog(b, n ? 'Everyone who heard the song will faint in 3 turns!' : 'But it failed.'); return 'done'; }
     case 'Fairy Lock': v.fairyLock = true; blog(b, `No one can switch out until ${u.name}'s next turn.`); return 'done';
     case 'Court Change': {
       if (b.teams) {   // exhibition (Jack, Dec 20 2026): the user's team swaps effects and hazard tiles with the nearest foe's team
@@ -4599,7 +4599,7 @@ function aiHousekeeping(nb, mis) {
   const i = (nb.needs || []).findIndex(n => Object.values(nb.units).some(u => u.side === n.side && u.owner === n.owner && !u.out && !u.fainted && aiPlays(nb, u)));
   if (i >= 0) {
     const n = nb.needs[i], avail = Object.values(nb.units).filter(u => u.side === n.side && u.owner === n.owner && !u.out && !u.fainted && aiPlays(nb, u));
-    const u = avail.sort((p, q) => q.hp / q.maxHp - p.hp / p.maxHp)[0];   // the healthiest one on the bench
+    const u = avail[0];   // next up in the team builder's order (Jack, Dec 22 2026)
     sendInFromNeed(nb, i, u.id); return true;
   }
   const pl = needsPlacement(nb).find(u => aiPlays(nb, u));
@@ -6182,7 +6182,7 @@ const rtGame = { beginBattle, turnStart: rtTurnStart, endTurnWork, runMove, move
   selfKO: new Set(['Explosion', 'Self-Destruct', 'Misty Explosion', 'Final Gambit', 'Memento', 'Healing Wish', 'Lunar Dance']),
   heals: mv => mv.category === 'Status' && isSelfMove(mv) && !!(mv.fx?.heal || WEATHER_HEAL[mv.name] || EX_RECOVER.has(mv.name) || mv.name === 'Rest'),
   hidden: u => !!(u.v?.charging && SEMI_INVULN[u.v.charging.move]),   // mid-Fly, Dig, Dive…
-  triggerTiles, placeUnit, aiHousekeeping, needsPlacement, resolveChoice, choiceOptions, boardTags, fieldText, timersText, blog, logCount, exEnd, exAlive, exScore,
+  triggerTiles, placeUnit, aiHousekeeping, needsPlacement, resolveChoice, choiceOptions, boardTags, hexDistance, fieldText, timersText, blog, logCount, exEnd, exAlive, exScore,
   art: u => { const p = getPokemon(u.name); return [spriteUrl(p, u.shiny), spriteFallbackUrl(p, u.shiny)]; },
   at: k => { const [x, y] = hexCenter(k), U = Math.sqrt(3); return [x / U + .5, y / U + .6]; } };   // a hex's middle in real-time units (1 hex = 1 unit)
 // Setup → what realtime.js needs: the same battle the hex game builds, with the starters on their spots and the rest on the bench.
@@ -6190,6 +6190,7 @@ const rtGame = { beginBattle, turnStart: rtTurnStart, endTurnWork, runMove, move
 function rtInput(ex) {
   const st = ex.settings || {}, b = exBuildBattle({ ...ex, settings: { ...st, turnLimit: 0, outTeams: 0 } }), map = { ...ex.map, blocked: ex.map.blocked || [] }, units = Object.values(b.units), blocked = new Set(map.blocked);
   b.teams.forEach(t => { t.ai = true; }); b.grid = { cells: map.cells, blocked: map.blocked };
+  b.songRange = 2;   // Perish Song reaches 2 units here, not the whole map (Jack, Dec 22 2026)
   const quota = Object.fromEntries(b.teams.map(t => [t.id, units.filter(u => u.side === t.id && u.out).length]));
   const zones = st.starts === 'ffa' ? null : exZones(map, b.teams, t => quota[t.id]), loose = shuffle(map.cells.filter(k => !blocked.has(k))), taken = new Set(), nth = {}, all = map.cells.map(rtGame.at);
   if (loose.length < units.filter(u => u.out).length + 6) throw new Error('the map is too small for this many Pokémon');
@@ -6262,7 +6263,7 @@ function screenExhibition(id) {
         <div class="muted" style="font-size:.85rem">${esc(m.nature || '')} · ${esc(lockedAbility(m.final) || m.ability || '')} · ${(m.moves || []).map(esc).join(', ')}</div></div>
       ${locked ? `<span class="muted">Lv ${m.level}</span>` : `<label class="row" style="gap:4px"><span class="muted">Lv</span><input type="number" min="1" max="100" value="${m.level}" data-mlv="${t.id}|${i}" style="width:64px"></label>`}
       ${m.source === 'smogon' ? (() => { const bs = BUILDS_DATA?.[m.final] || []; return bs.length > 1 ? `<select data-mbuild="${t.id}|${i}" style="max-width:120px">${bs.map((x, j) => `<option value="${j}" ${j === (m.buildIdx || 0) ? 'selected' : ''}>${esc(x.build || 'Build ' + (j + 1))}</option>`).join('')}</select>` : ''; })() : ''}
-      ${locked ? '' : `<button class="icon-btn" data-mdel="${t.id}|${i}" title="Remove">✕</button>`}</div>`;
+      ${locked ? '' : `<div style="display:flex;flex-direction:column;gap:4px"><button class="icon-btn" data-mup="${t.id}|${i}" title="Move up (the first ones start, the rest come off the bench in this order)" ${i ? '' : 'disabled style="opacity:.3"'}>▲</button><button class="icon-btn" data-mdel="${t.id}|${i}" title="Remove">✕</button></div>`}</div>`;
     app.innerHTML = `<div class="row" style="margin-bottom:12px">${isMatch ? `<button class="btn small ghost" onclick="go('#/x/${ex.leagueId}')">◀ Back to the league</button>` : `<button class="btn small ghost" onclick="go('#/x')">◀ Exhibitions</button>`}<div class="spacer"></div>${isMatch ? '' : `<button class="btn small ghost" id="exDel">Delete ${isLeague ? 'season / tournament' : 'exhibition'}</button>`}</div>
     ${isMatch ? `<div class="banner warn"><b>${esc(ex.name)}</b> — ${locked ? 'rosters are locked for this league' : 'roster changes here carry over to the league'}. Pick this match's map, then start.</div>` : ''}
     <div class="stack">
@@ -6370,6 +6371,7 @@ function screenExhibition(id) {
     each('[data-trand]', x => x.onclick = () => { const n = Math.max(1, Math.min(99, +app.querySelector(`[data-trn="${x.dataset.trand}"]`).value || 1)); withTeam(x.dataset.trand, t => { t.roster = [...(t.roster || []), ...Array.from({ length: n }, () => exRandom(lvl()))]; }); });
     each('[data-tcopy]', x => x.onclick = () => copyModal(x.dataset.tcopy));
     const at = s2 => { const [tid, i] = s2.split('|'); return [tid, +i]; };
+    each('[data-mup]', x => x.onclick = () => { const [tid, i] = at(x.dataset.mup); if (+i > 0) withTeam(tid, t => { const [m] = t.roster.splice(+i, 1); t.roster.splice(+i - 1, 0, m); }); });
     each('[data-mdel]', x => x.onclick = () => { const [tid, i] = at(x.dataset.mdel); withTeam(tid, t => { t.roster.splice(i, 1); }); });
     each('[data-mlv]', x => x.onchange = () => { const [tid, i] = at(x.dataset.mlv); withTeam(tid, t => { t.roster[i] = exRelevel(t.roster[i], +x.value || 1); }); });
     each('[data-mbuild]', x => x.onchange = () => { const [tid, i] = at(x.dataset.mbuild); withTeam(tid, t => { const m = t.roster[i]; t.roster[i] = { ...exSmogon(m.species, m.level, +x.value), uid: m.uid, gender: m.gender, buildIdx: +x.value }; }); });
