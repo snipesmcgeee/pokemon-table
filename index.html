@@ -102,6 +102,26 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
 .toast.show { opacity: 1; }
 .list-row { display: flex; gap: 8px; align-items: center; }
 .list-row input { flex: 1; }
+/* Real-time exhibitions (realtime.js) */
+.rt { display: flex; flex-direction: column; gap: 14px; }
+.rt-stage { padding: 8px; position: relative; }
+.rt-map { display: block; width: 100%; height: min(62vh, 760px); border-radius: 12px; background: var(--surface-2); }
+@media (max-width: 700px) { .rt-map { height: 46vh; } }
+.rt-ground { fill: var(--surface); stroke: var(--muted); stroke-width: .08; }
+.rt-line { fill: none; stroke: var(--line); stroke-width: .03; }
+.rt-disc { fill: var(--surface-2); stroke-width: .09; }
+.rt-timer { fill: none; stroke: var(--ink); stroke-width: .06; opacity: .7; }
+.rt-hpbg { fill: var(--ink); opacity: .35; }
+.rt-good { fill: #43a047; } .rt-mid { fill: #f0a500; } .rt-low { fill: #e53935; }
+.rt-num { font-size: .55px; font-weight: 800; text-anchor: middle; fill: var(--ink); stroke: var(--surface); stroke-width: .12px; paint-order: stroke; } .rt-num.big { font-size: .8px; fill: var(--bad); }
+.rt-end { position: absolute; left: 20px; right: 20px; bottom: 20px; padding: 14px 18px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow); display: flex; flex-direction: column; }
+.rt-end[hidden] { display: none; }
+.rt-bar { flex: 1; min-width: 120px; accent-color: var(--accent); } .rt-time { font-variant-numeric: tabular-nums; min-width: 6em; }
+.rt-row { display: grid; grid-template-columns: 1fr auto; gap: 0 8px; font-size: .92rem; margin-top: 8px; } .rt-row.out { opacity: .45; }
+.rt-hp { grid-column: 1 / -1; height: 7px; border-radius: 4px; background: var(--surface-2); overflow: hidden; } .rt-hp i { display: block; height: 100%; }
+.rt-hp .good { background: #43a047; } .rt-hp .mid { background: #f0a500; } .rt-hp .low { background: #e53935; }
+.rt-log { max-height: 260px; overflow: auto; font-size: .92rem; }
+.rt-load { height: 14px; border-radius: 7px; background: var(--surface-2); overflow: hidden; } .rt-load i { display: block; height: 100%; width: 0; background: var(--accent); }
 /* Map board */
 .board { width: 100%; height: auto; max-height: 72vh; background: var(--surface-2); border-radius: 12px; display: block; user-select: none; -webkit-user-select: none; touch-action: manipulation; }
 .bgrid { display: flex; flex-direction: column; gap: 14px; }
@@ -314,6 +334,7 @@ details.card > summary { cursor: pointer; list-style: revert; }
 <script src="data/abilities.js"></script>
 <script src="data/movepool.js"></script>
 <script src="data/builds.js"></script>
+<script src="realtime.js"></script>
 
 <script type="module">
 // ═══ 4. STORAGE ════════════════════════════════════════════════════════
@@ -5809,7 +5830,7 @@ function route() {
 // A separate mode: any number of teams and Pokémon on a generated map, each team (or Pokémon) played by you or the computer.
 // Saved in its own Firebase area, exhibitions/{id}; it never reads or changes a campaign (copies are copies).
 const EX = id => 'exhibitions/' + id;
-const EX_PACKED = ['teams', 'map', 'battle', 'league', 'lastMap'];
+const EX_PACKED = ['teams', 'map', 'battle', 'league', 'lastMap', 'rt'];
 const DB_once = path => new Promise(res => { let stop = null, done = false; stop = DB.watchDoc(path, d => { if (done) return; done = true; res(d); setTimeout(() => stop?.()); }); });
 const exPack = patch => Object.fromEntries(Object.entries(patch).map(([k, v]) => EX_PACKED.includes(k) ? [k + 'Json', v === DB.DEL ? v : JSON.stringify(v)] : [k, v]));
 const exUnpack = d => { if (!d) return d; const o = { ...d }; for (const k of EX_PACKED) if (typeof d[k + 'Json'] === 'string') { try { o[k] = JSON.parse(d[k + 'Json']); } catch { o[k] = null; } } return o; };
@@ -6093,22 +6114,67 @@ function screenExhibitions() {
     el.innerHTML = list.length ? list.sort((a, b) => (b.createdAt?.seconds ?? b.createdAt ?? 0) - (a.createdAt?.seconds ?? a.createdAt ?? 0)).map(x => `<div class="card camp" onclick="go('#/x/${x.id}')">
         <h3>${esc(x.name || 'Exhibition')}</h3>
         <div class="row" style="gap:6px">${(x.teams || []).map(t => `<span class="pill"><span class="sw" style="background:${esc(t.color)}"></span>${esc(t.name)} · ${(t.roster || []).length}</span>`).join('')}</div>
-        <div class="muted" style="font-size:.9rem;margin-top:6px">${x.phase === 'battle' ? (x.battle?.over ? (x.battle.winner ? `${esc(x.battle.teams?.find(t => t.id === x.battle.winner)?.name || 'A team')} wins` : x.battle.over === 'dm' ? 'Ended early' : 'Draw') + ` · ${exAvgTurns(x.battle).toFixed(1)} turns per Pokémon` : 'Battle in progress') : 'Setting up'} · map ${x.map?.w || '?'} × ${x.map?.h || '?'}</div></div>`).join('')
+        <div class="muted" style="font-size:.9rem;margin-top:6px">${x.phase === 'rt' ? 'Real-time · ' + (x.rtSeen ? (x.rt?.winner ? `${esc(x.rt.teams.find(t => t.id === x.rt.winner)?.name || 'A team')} wins` : 'Draw') : 'ready to watch') : x.phase === 'battle' ? (x.battle?.over ? (x.battle.winner ? `${esc(x.battle.teams?.find(t => t.id === x.battle.winner)?.name || 'A team')} wins` : x.battle.over === 'dm' ? 'Ended early' : 'Draw') + ` · ${exAvgTurns(x.battle).toFixed(1)} turns per Pokémon` : 'Battle in progress') : 'Setting up'} · map ${x.map?.w || '?'} × ${x.map?.h || '?'}</div></div>`).join('')
       : `<div class="card empty" style="grid-column:1/-1">No exhibitions yet. Tap <b>New exhibition</b>.</div>`;
   });
 }
 
+// ---- Real-time style (Jack, Dec 21 2026): the battle is worked out first, then watched (see realtime.js) ----
+const EX_STYLES = { hex: 'Hexes and turns', rt: 'Real-time (prototype)' };
+// Why this exhibition can't use the real-time prototype yet (null = it can)
+function rtWhyNot(ready) {
+  if (ready.length !== RT.LIMITS.teams) return `The real-time prototype needs exactly ${RT.LIMITS.teams} teams with Pokémon`;
+  const big = ready.find(t => t.roster.length > RT.LIMITS.each);
+  return big ? `The real-time prototype takes up to ${RT.LIMITS.each} Pokémon per team (${big.name} has ${big.roster.length})` : null;
+}
+const rtRules = { calcDamage, speedOf: u => currentSpeed(u, null), tier: speedTier, multiHit: multiHitFromD20, hitChance: (mv, a, d) => hitThreshold(mv, a, d, null),
+  crit: (mv, d20) => critFromD20(mv.fx?.crit === 'always' ? 3 : (mv.fx?.crit || 0), d20) };
+// Setup → what realtime.js needs: 1 hex = 1 unit, everyone out at once, attacks only, each move's reach from its Shape
+function rtInput(ex) {
+  const b = exBuildBattle({ ...ex, settings: { ...(ex.settings || {}), out: 0 } }), map = { ...ex.map, blocked: [] }, units = Object.values(b.units), U = Math.sqrt(3);
+  const at = k => { const [x, y] = hexCenter(k); return [x / U + .5, y / U + .6]; }, all = map.cells.map(at);
+  const zones = ex.settings?.starts === 'ffa' ? null : exZones(map, b.teams, t => units.filter(u => u.side === t.id).length), loose = shuffle(map.cells), nth = {};
+  return { seed: randInt(4294967295), w: +(Math.max(...all.map(p => p[0])) + .5).toFixed(2), h: +(Math.max(...all.map(p => p[1])) + .6).toFixed(2), teams: b.teams.map(({ id, name, color }) => ({ id, name, color })),
+    units: units.map(u => { const n = nth[u.side] = (nth[u.side] ?? -1) + 1, [x, y] = at(zones ? zones[u.side][n] : loose.pop()), p = getPokemon(u.name);
+      const moves = u.moves.map(getMove).filter(mv => mv?.power && exMoveValue(u.name, u.level, mv) > 0).map(mv => { const sh = shapeOf(mv);
+        return { mv, range: ['line', 'range', 'aoe'].includes(sh.kind) ? Math.max(1, sh.n || 1) : 1, hits: parseHits(mv.hits),
+          slow: /recharge|charges|first turn|on turn 1|flies up|digs underground|dives|springs up|vanishes|absorbs light/i.test(mv.effect || '') ? 2 : 1 }; });   // charging and recharging moves take two timers
+      return { unit: u, x, y, moves, img: spriteUrl(p, u.shiny), imgFallback: spriteFallbackUrl(p, u.shiny) }; }) };
+}
 // ---- One exhibition: setup, then the battle ----
 function screenExhibition(id) {
-  let ex, campaigns = null;
+  let ex, campaigns = null, rtBusy = false;
   const path = EX(id), upd = patch => DB.update(path, exPack(patch)).catch(saveErr);
   const setTeams = teams => upd({ teams });
   const draw = () => {
     if (ex === undefined) { app.innerHTML = `<div class="card muted">Loading…</div>`; return; }
     if (!ex) { app.innerHTML = `<div class="card empty">Exhibition not found. <a href="#/x">Back</a></div>`; return; }
     if (ex.kind === 'league' && ex.phase !== 'setup') return drawLeague();
+    if (rtBusy) return;   // the loading screen is up
+    if (ex.phase === 'rt' && ex.rt) return drawRT();
     if (ex.phase === 'battle' && ex.battle) return drawBattle();
     drawSetup();
+  };
+  // Real-time: work the whole battle out behind a loading bar, save the recording once, then watch it
+  const startRT = async () => {
+    const why = rtWhyNot((ex.teams || []).filter(t => (t.roster || []).length)); if (why) return toast(why);
+    let stop = false; rtBusy = true; const here = location.hash; window.scrollTo(0, 0);
+    app.innerHTML = `<div class="card stack"><h2 style="margin:0">Working out the battle…</h2><div class="rt-load"><i id="rtBar"></i></div><div class="row"><span class="muted">Everything is decided now, then you watch it.</span><div class="spacer"></div><button class="btn small" id="rtStop">Cancel</button></div></div>`;
+    document.getElementById('rtStop').onclick = () => { stop = true; };
+    try {
+      const rec = await RT.simulate(rtInput(ex), rtRules, p => { const el = document.getElementById('rtBar'); if (el) el.style.width = Math.round(p * 100) + '%'; return !stop && location.hash === here; });
+      if (rec) { if (JSON.stringify(rec).length > 900000) throw new Error('this battle is too big to save'); await DB.update(path, exPack({ phase: 'rt', rt: rec, rtSeen: false })); }
+    } catch (e) { saveErr(e); }
+    rtBusy = false; if (location.hash === here) draw();
+  };
+  const drawRT = () => {
+    const rec = ex.rt, old = document.getElementById('rtRoot'); if (old?.dataset.seed === String(rec.seed)) return;   // already showing it: don't restart
+    app.innerHTML = `<div class="row" style="margin-bottom:12px"><button class="btn small ghost" onclick="go('#/x')">◀ Exhibitions</button><h2 style="margin:0">${esc(ex.name || 'Exhibition')}</h2><div class="spacer"></div>
+      <button class="btn small ghost" id="rtSetup">Back to setup</button><button class="btn small" id="rtAgain">New battle, same teams</button></div>
+      <div id="rtRoot" data-seed="${rec.seed}"></div><div class="muted" style="font-size:.8rem;margin-top:10px">Worked out in ${(rec.ms / 1000).toFixed(2)} s. The ring around each Pokémon is its attack timer.</div>`;
+    document.getElementById('rtSetup').onclick = () => { if (confirm('Back to setup? This recording is thrown away (the teams and map stay).')) upd({ phase: 'setup', rt: DB.DEL }); };
+    document.getElementById('rtAgain').onclick = () => { if (confirm('Work out a new battle? This recording is replaced.')) startRT(); };
+    RT.play(document.getElementById('rtRoot'), rec, { esc, seen: !!ex.rtSeen, onEnd: () => upd({ rtSeen: true }) });
   };
   // Battle: the same battle screen campaigns use, saving into this exhibition
   const drawBattle = () => {
@@ -6145,6 +6211,8 @@ function screenExhibition(id) {
     <div class="stack">
       <div class="card stack">
         <label class="field"><span>Name</span><input type="text" id="exName" value="${esc(ex.name || '')}" maxlength="60"></label>
+        ${isLeague || isMatch ? '' : `<div><div class="muted" style="margin-bottom:6px">Battle style</div>${seg(Object.entries(EX_STYLES), st.style || 'hex', 'exbs')}
+          ${st.style === 'rt' ? `<div class="banner warn" style="margin-top:8px;font-size:.9rem">Watch only: 2 computer teams, up to ${RT.LIMITS.each} Pokémon each, everyone out at once. Attacks do damage only (no status moves, effects, move shapes or abilities) and walls are ignored. The level, HP multiplier, map size and starting spots below are used; out at once, dice, computer style, lives and the turn and KO limits aren't yet. It ends at the last team standing or 5 minutes.</div>` : ''}</div>`}
         <div class="two">
           <div${locked ? ' hidden' : ''}><div class="muted" style="margin-bottom:6px">Level for everyone</div><div class="row"><input type="number" id="exLv" min="1" max="100" value="${st.level || 50}" style="width:80px"><button class="btn small" id="exLvAll">Set everyone</button></div>
             <div class="muted" style="font-size:.8rem;margin-top:4px">New Pokémon start at this level. Teams and single Pokémon can be changed below.</div></div>
@@ -6216,6 +6284,7 @@ function screenExhibition(id) {
     each('[data-exlives]', b2 => b2.onclick = () => upd({ 'settings.livesMode': b2.dataset.exlives, ...(st.lives ? {} : { 'settings.lives': 1 }) }));
     if ($('exLives')) $('exLives').onchange = e => upd({ 'settings.lives': Math.max(0, Math.min(99, +e.target.value || 0)) });
     $('exKOs').onchange = e => upd({ 'settings.koLimit': Math.max(0, +e.target.value || 0) });
+    each('[data-exbs]', b2 => b2.onclick = () => upd({ 'settings.style': b2.dataset.exbs }));
     each('[data-exdice]', b2 => b2.onclick = () => upd({ 'settings.dice': b2.dataset.exdice }));
     each('[data-exstyle]', b2 => b2.onclick = () => upd({ 'settings.aiStyle': b2.dataset.exstyle }));
     each('[data-exwalls]', b2 => b2.onclick = () => upd({ 'settings.walls': b2.dataset.exwalls, map: exGenMap(map.w, map.h, b2.dataset.exwalls) }));
@@ -6249,6 +6318,7 @@ function screenExhibition(id) {
       const ready = teams.filter(t => (t.roster || []).length);
       if (ready.length < 2) return toast('At least two teams need Pokémon');
       if (isLeague) return startLeague(ready);
+      if (st.style === 'rt' && !isMatch) return startRT();
       const b = exBuildBattle(ex), open = map.cells.length - (map.blocked || []).length, out = Object.values(b.units).filter(u => u.out).length;
       if (out > open) return toast(`${out} Pokémon start out but the map has only ${open} open hexes — make the map bigger or lower "Out at once"`);
       upd({ phase: 'battle', battle: b });
