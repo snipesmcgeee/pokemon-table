@@ -201,6 +201,7 @@ const RT = (() => {
         else if (mv.category !== 'Status') s = est(a, c, mv) > 0 ? 98 : mv.power ? 90 : 97;
         else {
           s = G.aiScore(b, u, mv, x, usable, rnd).s; const hit = a.plan.mv ? est(a, c, a.plan.mv) / x.hp : 0; if (s === 100) s = rnd() < (smart(a) && hit > .3 ? .08 : .35) ? 100 : 97.5;   // "might be useful": now and then
+          if (mv.name === 'Stealth Rock' && G.rocksFull(b, u)) s -= 40;
           if (u.v?.lastMove === mv.name) s -= 4;
           if (G.alreadyHas(b, mv, G.isSelfMove(mv) ? u : x)) s -= 10;
           if (G.moveAuto(mv).auto === 'no') s -= 20;

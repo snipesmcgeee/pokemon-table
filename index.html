@@ -2710,6 +2710,7 @@ const SELF_SWITCH = new Set(['U-turn', 'Volt Switch', 'Flip Turn', 'Parting Shot
 const HAZARD_MOVES = { Spikes: 'spikes', 'Stealth Rock': 'rocks', 'Toxic Spikes': 'tspikes', 'Sticky Web': 'web', 'Ceaseless Edge': 'spikes', 'Stone Axe': 'rocks' };
 const HAZARD_NAME = { spikes: 'Spikes', rocks: 'Stealth Rock', tspikes: 'Toxic Spikes', web: 'Sticky Web' };
 const HAZARD_MAX = { spikes: 3, rocks: 1, tspikes: 2, web: 1 };
+const hazardMax = (b, kind) => kind === 'rocks' && b.exactSpeed ? 3 : HAZARD_MAX[kind];   // real-time: Stealth Rock stacks (see startTiles)
 const HAZARD_ICON = { spikes: '▲', rocks: '◆', tspikes: '☠', web: '✱' };
 const SIDE_EFFECTS = { Reflect: ['reflect', 5], 'Light Screen': ['lightscreen', 5], 'Aurora Veil': ['auroraveil', 5], Tailwind: ['tailwind', 4], Safeguard: ['safeguard', 5], Mist: ['mist', 5], 'Lucky Chant': ['luckychant', 5] };
 const FIELD_EFFECTS = { 'Trick Room': 'trickroom', Gravity: 'gravity', 'Magic Room': 'magicroom', 'Wonder Room': 'wonderroom', 'Mud Sport': 'mudsport', 'Water Sport': 'watersport' };
@@ -2787,7 +2788,7 @@ const forcedDown = (b, u) => !!(timerOn(b, 'gravity') || u.v?.ingrain || u.v?.sm
 function addTile(b, hex, side, kind, by) {   // by: the Pokémon that set it (gets the catch if it knocks a wild Pokémon out)
   b.hazards = b.hazards || [];
   const t = b.hazards.find(h => h.hex === hex && h.side === side && h.kind === kind);
-  if (t) { if (t.layers < HAZARD_MAX[kind]) t.layers++; if (by) t.by = by; return t.layers; }
+  if (t) { if (t.layers < hazardMax(b, kind)) t.layers++; if (by) t.by = by; return t.layers; }
   b.hazards.push({ hex, side, kind, layers: 1, ...(by ? { by } : {}) }); return 1;
 }
 const foeTilesAt = (b, u, hex) => (b.hazards || []).filter(h => h.hex === hex && h.side !== u.side);
@@ -2798,7 +2799,7 @@ function triggerTiles(b, u, hexes) {
     const g = grounded(b, u);
     if (u.feudShield && t.side === 'p' && feudActive(b)) continue;   // Mission 12: the trainers' tiles can't touch the Rockruff yet
     u.koBy = t.by;   // a knockout here is credited to whoever set the tile
-    if (t.kind === 'rocks') { const e = effOf('Rock', u.types); hurt(b, u, u.maxHp * e / 8, `Stealth Rock ×${e}`); }
+    if (t.kind === 'rocks') { const e = effOf('Rock', u.types); hurt(b, u, u.maxHp * e / [8, 6, 4][t.layers - 1], `Stealth Rock ×${e}${t.layers > 1 ? `, ${t.layers} layers` : ''}`); }
     else if (!g) { delete u.koBy; continue; }
     else if (t.kind === 'spikes') hurt(b, u, u.maxHp / [8, 6, 4][t.layers - 1], `Spikes (${t.layers} layer${t.layers > 1 ? 's' : ''})`);
     else if (t.kind === 'web') blog(b, `${u.name} walked into a Sticky Web: ${applyStages(u, { spe: -1 }, b, null)}.`);
@@ -3988,9 +3989,16 @@ async function selfOrFieldMove(env, u, base, targetIds) {
   return null;
 }
 // Hazard tiles: the user places 3 on the map (the Wild AI places them itself).
+const ownRocks = (b, u) => (b.hazards || []).find(h => h.kind === 'rocks' && h.by === u.id && h.side === u.side);
 function startTiles(env, u, kind) {
   const b = env.b;
   if (b.noMap) { blog(b, `${u.name} sets ${HAZARD_NAME[kind]}: place 3 tiles on the table map.`); return true; }
+  if (kind === 'rocks' && b.exactSpeed) {   // real-time (Jack, Dec 23 2026): one tile per Pokémon; using it again adds a layer to that tile, up to 3 (same steps as Spikes)
+    const mine = ownRocks(b, u); if (mine?.layers >= 3) { blog(b, 'But it failed — its Stealth Rock is fully stacked.'); return false; }
+    const hex = mine?.hex || aiTileHexes(b, env.mis, u, 60).find(h => !b.hazards?.some(x => x.hex === h && x.side === u.side && x.kind === 'rocks'));
+    if (!hex) { blog(b, 'But it failed.'); return false; }
+    const n = addTile(b, hex, u.side, kind, u.id); blog(b, `${u.name} ${mine ? `stacked its Stealth Rock (${n} layers)` : 'placed Stealth Rock'}.`); return true;
+  }
   if (env.auto) { const hexes = aiTileHexes(b, env.mis, u, 3); hexes.forEach(h => addTile(b, h, u.side, kind, u.id)); blog(b, `${u.name} placed ${HAZARD_NAME[kind]} on ${hexes.length} hexes.`); return true; }
   b.turn.step = 'tiles'; b.turn.tiles = { kind, left: 3, by: u.id }; env.keepTurn = true;
   blog(b, `${u.name} sets ${HAZARD_NAME[kind]} — tap 3 hexes for the tiles.`);
@@ -6228,6 +6236,7 @@ function rtEstimate(b, att, def, mv) {
 // Everything realtime.js borrows from the hex game, so moves, abilities, statuses and weather have one set of rules
 const rtGame = { beginBattle, turnStart: rtTurnStart, endTurnWork, runMove, movesOf, getMove, shapeOf, isSelfMove, estDamage: rtEstimate, aiScore, alreadyHas, moveAuto, redirectFor, aiThinking, tierOf, currentSpeed, fieldUnits, onField, isEnemy, stepsFrom, grounded,
   selfKO: new Set(['Explosion', 'Self-Destruct', 'Misty Explosion', 'Final Gambit', 'Memento', 'Healing Wish', 'Lunar Dance']),
+  rocksFull: (b, u) => ownRocks(b, u)?.layers >= 3,   // its Stealth Rock can't be stacked any higher
   healSize: (b, u, mv) => mv.name === 'Strength Sap' ? u.maxHp / Math.max(1, u.hpMult || 1) * .4 * healFade(b, u) : moveHeal(b, u, u, mv.name === 'Rest' ? 1 : mv.fx?.heal ? mv.fx.heal / 100 : .5),   // about how much HP it would give back
   heals: mv => mv.category === 'Status' && isSelfMove(mv) && !!(mv.fx?.heal || WEATHER_HEAL[mv.name] || EX_RECOVER.has(mv.name) || mv.name === 'Rest'),
   hidden: u => !!(u.v?.charging && SEMI_INVULN[u.v.charging.move]),   // mid-Fly, Dig, Dive…
@@ -6239,10 +6248,11 @@ const rtGame = { beginBattle, turnStart: rtTurnStart, endTurnWork, runMove, move
 function rtInput(ex) {
   const st = ex.settings || {}, b = exBuildBattle({ ...ex, settings: { ...st, turnLimit: 0 } }), map = { ...ex.map, blocked: ex.map.blocked || [] }, units = Object.values(b.units), blocked = new Set(map.blocked);
   b.teams.forEach(t => { t.ai = true; }); b.grid = { cells: map.cells, blocked: map.blocked };
-  const quota = Object.fromEntries(b.teams.map(t => [t.id, units.filter(u => u.side === t.id && u.out).length]));
-  const zones = st.starts === 'ffa' ? null : exZones(map, b.teams, t => quota[t.id]), loose = shuffle(map.cells.filter(k => !blocked.has(k))), taken = new Set(), nth = {}, all = map.cells.map(rtGame.at);
+  const quota = Object.fromEntries(b.teams.map(t => [t.id, units.filter(u => u.side === t.id && u.out).length]));   // how many start out per team
+  const zones = st.starts === 'ffa' ? null : exZones(map, b.teams, t => quota[t.id]), loose = shuffle(map.cells.filter(k => !blocked.has(k))), taken = new Set(), nth = {}, starts = Object.fromEntries(b.teams.map(t => [t.id, shuffle((zones?.[t.id] || []).slice(0, quota[t.id]))])), all = map.cells.map(rtGame.at);
   if (loose.length < units.filter(u => u.out).length + 6) throw new Error('the map is too small for this many Pokémon');
-  for (const u of units) { if (!u.out) continue; const n = nth[u.side] = (nth[u.side] ?? -1) + 1; let k = zones?.[u.side]?.[n]; while (!k || taken.has(k)) k = loose.pop(); u.pos = k; taken.add(k); }
+  for (const u of units) { if (!u.out) continue; const n = nth[u.side] = (nth[u.side] ?? -1) + 1; let k = starts[u.side][n];   // a random spot in its team's area, so the team's order doesn't decide who is in front
+    while (!k || taken.has(k)) k = loose.pop(); u.pos = k; taken.add(k); }
   return { id: randInt(4294967295), b, quota, teamStarts: zones || {}, limit: Math.max(1, Math.min(30, +st.timeLimit || 5)) * 60, aiStyle: st.aiStyle || 'smart', cols: map.w, rows: map.h, w: +(Math.max(...all.map(p => p[0])) + .5).toFixed(2), h: +(Math.max(...all.map(p => p[1])) + .6).toFixed(2) };
 }
 // ---- One exhibition: setup, then the battle ----
