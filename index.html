@@ -2173,6 +2173,12 @@ function mimicry(b, u) {
   const t = { electric: 'Electric', grassy: 'Grass', misty: 'Fairy', psychic: 'Psychic' }[terrainNow(b)];
   u.types = t ? [t] : baseTypes(u);
 }
+// Healing moves in exhibitions (Jack, Dec 22 2026): they heal a share of the Pokémon's NORMAL max HP (the HP multiplier doesn't count),
+// and every healing move it uses heals 75% as much as its last one. Campaigns heal as the games do.
+const HEAL_FADE = .75;
+const healFade = (b, u) => b.teams ? Math.pow(HEAL_FADE, u.healsN || 0) : 1;
+const moveHeal = (b, u, t, share) => t.maxHp * share * (b.teams ? healFade(b, u) / Math.max(1, t.hpMult || 1) : 1);   // u uses the move, t gets the HP
+const countHeal = (b, u) => { if (b.teams) u.healsN = (u.healsN || 0) + 1; };
 const heal = (u, amt) => { if (u.v?.healBlock > 0) return 0; const h = Math.min(u.maxHp - u.hp, Math.max(1, Math.floor(amt))); u.hp += h; return h; };
 const hurtBy = (b, u, amt, why, srcId) => { u.koBy = srcId || null; const d = hurt(b, u, amt, why); delete u.koBy; return d; };   // indirect damage credited to srcId
 const hurt = (b, u, amt, why, killer = null) => {
@@ -3394,8 +3400,8 @@ async function runMove(env, u, base, targetIds, o = {}) {
   if (WEATHER_HEAL[name]) {
     const w = weatherNow(b), good = WEATHER_HEAL[name] === 'sun' ? sunFor(b, u) : w === 'sand';
     const f = good ? 2 / 3 : (w && w !== 'wind' && !(name === 'Shore Up')) ? 1 / 4 : 1 / 2;
-    blog(b, healBlocked(u) ? `${u.name} can't heal (Heal Block).` : `${u.name} recovered ${heal(u, u.maxHp * f)} HP${good ? ' (boosted by the weather)' : f < .5 ? ' (weakened by the weather)' : ''}.`);
-    return done(true);
+    blog(b, healBlocked(u) ? `${u.name} can't heal (Heal Block).` : `${u.name} recovered ${heal(u, moveHeal(b, u, u, f))} HP${good ? ' (boosted by the weather)' : f < .5 ? ' (weakened by the weather)' : ''}.`);
+    countHeal(b, u); return done(true);
   }
   const special = await selfOrFieldMove(env, u, base, targetIds);
   if (special === 'done') return done(true);
@@ -3521,7 +3527,7 @@ async function runMove(env, u, base, targetIds, o = {}) {
       const ooze = targets.some(t => defAb(b, u, t) === 'Liquid Ooze');
       if (ooze) hurtBy(b, u, amt, 'Liquid Ooze', targets.find(t => defAb(b, u, t) === 'Liquid Ooze')?.id); else if (healBlocked(u)) blog(b, `${u.name} can't heal (Heal Block).`); else blog(b, `${u.name} drained ${heal(u, amt)} HP.`);
     }
-    if (fx.heal && name !== 'Roost') blog(b, healBlocked(u) ? `${u.name} can't heal (Heal Block).` : `${u.name} recovered ${heal(u, u.maxHp * fx.heal / 100)} HP.`);
+    if (fx.heal && name !== 'Roost') { blog(b, healBlocked(u) ? `${u.name} can't heal (Heal Block).` : `${u.name} recovered ${heal(u, moveHeal(b, u, u, fx.heal / 100))} HP.`); countHeal(b, u); }
     if (fx.recoil && dealtTotal && !['Rock Head', 'Magic Guard'].includes(aa) && !u.fainted) hurt(b, u, dealtTotal * fx.recoil / 100, 'recoil', null);
   }
   if (['Mind Blown', 'Steel Beam', 'Chloroblast'].includes(name) && !u.fainted && aa !== 'Magic Guard') hurt(b, u, Math.ceil(u.maxHp / 2), name);
@@ -3827,10 +3833,10 @@ async function targetEffect(env, u, t, base, { dealt }) {
     case 'Role Play': if (NO_COPY.has(abil(b, t)) || abil(b, t) === abil(b, u)) blog(b, 'But it failed.'); else { ab(u).now = abil(b, t); blog(b, `${u.name} copied ${t.name}'s ${ab(u).now}.`); } break;
     case 'Doodle': if (NO_COPY.has(abil(b, t))) blog(b, 'But it failed.'); else { for (const x of [u, ...allies(b, u)]) ab(x).now = abil(b, t); blog(b, `${u.name} and its allies copied ${t.name}'s ${abil(b, t)}.`); } break;
     case 'Psycho Shift': if (!u.status || t.status || !canGetStatus(t, u.status, base, b, u)) blog(b, 'But it failed.'); else { const st = u.status; giveStatus(b, t, st, u, st === 'slp' ? u.slp : 0); u.status = null; u.slp = 0; blog(b, `${u.name}'s status moved to ${t.name}.`); } break;
-    case 'Purify': if (!t.status) blog(b, 'But it failed.'); else { t.status = null; blog(b, `${t.name} was cured.`); if (!healBlocked(u)) blog(b, `${u.name} recovers ${heal(u, u.maxHp / 2)} HP.`); } break;
-    case 'Heal Pulse': case 'Floral Healing': { const f = name === 'Heal Pulse' ? (abil(b, u) === 'Mega Launcher' ? .75 : .5) : (terrainNow(b) === 'grassy' ? 2 / 3 : .5); blog(b, healBlocked(t) ? `${t.name} can't heal (Heal Block).` : `${t.name} recovers ${heal(t, t.maxHp * f)} HP.`); break; }
-    case 'Pollen Puff': if (!foe) blog(b, healBlocked(t) ? `${t.name} can't heal (Heal Block).` : `The pollen heals ${t.name}: +${heal(t, t.maxHp / 2)} HP.`); break;
-    case 'Strength Sap': { if ((t.stages.atk || 0) <= -6) { blog(b, 'But it failed.'); break; } const amt = stat(t, 'atk'); blog(b, `${t.name}: ${applyStages(t, { atk: -1 }, b, u)}.`); blog(b, healBlocked(u) ? `${u.name} can't heal (Heal Block).` : abil(b, t) === 'Liquid Ooze' ? `Liquid Ooze! ${u.name} lost ${hurt(b, u, amt, 'Liquid Ooze')} HP.` : `${u.name} recovers ${heal(u, amt)} HP.`); break; }
+    case 'Purify': if (!t.status) blog(b, 'But it failed.'); else { t.status = null; blog(b, `${t.name} was cured.`); if (!healBlocked(u)) { blog(b, `${u.name} recovers ${heal(u, moveHeal(b, u, u, .5))} HP.`); countHeal(b, u); } } break;
+    case 'Heal Pulse': case 'Floral Healing': { const f = name === 'Heal Pulse' ? (abil(b, u) === 'Mega Launcher' ? .75 : .5) : (terrainNow(b) === 'grassy' ? 2 / 3 : .5); blog(b, healBlocked(t) ? `${t.name} can't heal (Heal Block).` : `${t.name} recovers ${heal(t, moveHeal(b, u, t, f))} HP.`); countHeal(b, u); break; }
+    case 'Pollen Puff': if (!foe) { blog(b, healBlocked(t) ? `${t.name} can't heal (Heal Block).` : `The pollen heals ${t.name}: +${heal(t, moveHeal(b, u, t, .5))} HP.`); countHeal(b, u); } break;
+    case 'Strength Sap': { if ((t.stages.atk || 0) <= -6) { blog(b, 'But it failed.'); break; } const amt = stat(t, 'atk') * healFade(b, u); countHeal(b, u); blog(b, `${t.name}: ${applyStages(t, { atk: -1 }, b, u)}.`); blog(b, healBlocked(u) ? `${u.name} can't heal (Heal Block).` : abil(b, t) === 'Liquid Ooze' ? `Liquid Ooze! ${u.name} lost ${hurt(b, u, amt, 'Liquid Ooze')} HP.` : `${u.name} recovers ${heal(u, amt)} HP.`); break; }
     case 'Pain Split': { const avg = Math.floor((u.hp + t.hp) / 2); u.hp = Math.min(u.maxHp, avg); t.hp = Math.min(t.maxHp, avg); blog(b, `${u.name} and ${t.name} shared their pain: both at ${avg} HP.`); break; }
     case 'Sparkling Aria': if (hit && t.status === 'brn') { t.status = null; blog(b, `${t.name}'s burn was healed.`); } break;
     case 'Wake-Up Slap': if (hit && t.status === 'slp') { t.status = null; t.slp = 0; blog(b, `${t.name} woke up!`); } break;
@@ -3907,7 +3913,7 @@ async function selfOrFieldMove(env, u, base, targetIds) {
         const hurtMost = [u, ...allies(b, u)].filter(x => opts.some(o => o.key === x.pos)).sort((p, q2) => p.hp / p.maxHp - q2.hp / q2.maxHp)[0];
         hex = await askChoice({ title: `Wish: ${u.name}`, text: 'Which hex? At the end of its next turn, the ally standing there heals ½ of its max HP.', options: opts, auto: env.auto ? (hurtMost?.pos || u.pos) : null }) || u.pos;
       }
-      b.wishes = [...(b.wishes || []).filter(w => w.by !== u.id), { by: u.id, name: u.name, hex, side, owner: u.owner, amt: u.maxHp / 2, left: 2 }];
+      b.wishes = [...(b.wishes || []).filter(w => w.by !== u.id), { by: u.id, name: u.name, hex, side, owner: u.owner, amt: moveHeal(b, u, u, .5), left: 2 }]; countHeal(b, u);
       blog(b, `${u.name} made a wish — it comes true at the end of its next turn${hex && hex !== u.pos ? ' on the hex next to it' : ''}.`); return 'done';
     }
     case 'Future Sight': case 'Doom Desire': {
@@ -3922,7 +3928,7 @@ async function selfOrFieldMove(env, u, base, targetIds) {
     case 'Fillet Away': u.hp -= Math.floor(u.maxHp / 2); blog(b, `${u.name} lost half its HP.`); return null;
     case 'Clangorous Soul': u.hp -= Math.floor(u.maxHp / 3); blog(b, `${u.name} lost a third of its HP.`); return null;
     case 'Stockpile': v.stockpile = (v.stockpile || 0) + 1; blog(b, `${u.name} stockpiled ${v.stockpile}: ${applyStages(u, { def: 1, spd: 1 }, b, u)}.`); return 'done';
-    case 'Swallow': { const f = [0, .25, .5, 1][v.stockpile]; blog(b, healBlocked(u) ? `${u.name} can't heal (Heal Block).` : `${u.name} recovered ${heal(u, u.maxHp * f)} HP.`); applyStages(u, { def: -v.stockpile, spd: -v.stockpile }, b, u); v.stockpile = 0; return 'done'; }
+    case 'Swallow': { const f = [0, .25, .5, 1][v.stockpile]; blog(b, healBlocked(u) ? `${u.name} can't heal (Heal Block).` : `${u.name} recovered ${heal(u, moveHeal(b, u, u, f))} HP.`); countHeal(b, u); applyStages(u, { def: -v.stockpile, spd: -v.stockpile }, b, u); v.stockpile = 0; return 'done'; }
     case 'Defense Curl': v.curled = true; return null;
     case 'Minimize': v.minimized = true; return null;
     case 'Focus Energy': if (v.focusEnergy) { blog(b, 'But it failed.'); return 'fail'; } v.focusEnergy = true; blog(b, `${u.name} is getting pumped — critical hits are more likely.`); return 'done';
@@ -3934,10 +3940,10 @@ async function selfOrFieldMove(env, u, base, targetIds) {
     case 'No Retreat': if (v.noRetreat) { blog(b, 'But it failed.'); return 'fail'; } v.noRetreat = true; blog(b, `${u.name} won't retreat — it can't switch out.`); return null;
     case 'Power Trick': keepStats(u); [u.stats.atk, u.stats.def] = [u.stats.def, u.stats.atk]; v.powerTrick = !v.powerTrick; blog(b, `${u.name} swapped its Attack and Defense.`); return 'done';
     case 'Autotomize': v.autotomize = (v.autotomize || 0) + 1; blog(b, `${u.name} became lighter.`); return null;
-    case 'Roost': if (healBlocked(u)) { blog(b, `${u.name} can't heal (Heal Block).`); return 'fail'; } blog(b, `${u.name} recovered ${heal(u, u.maxHp / 2)} HP.`); if (u.types.includes('Flying')) { v.roost = [...u.types]; u.types = u.types.filter(t => t !== 'Flying'); if (!u.types.length) u.types = ['Normal']; blog(b, `${u.name} landed — it loses its Flying type until its next turn.`); } return 'done';
+    case 'Roost': if (healBlocked(u)) { blog(b, `${u.name} can't heal (Heal Block).`); return 'fail'; } blog(b, `${u.name} recovered ${heal(u, moveHeal(b, u, u, .5))} HP.`); countHeal(b, u); if (u.types.includes('Flying')) { v.roost = [...u.types]; u.types = u.types.filter(t => t !== 'Flying'); if (!u.types.length) u.types = ['Normal']; blog(b, `${u.name} landed — it loses its Flying type until its next turn.`); } return 'done';
     case 'Substitute': { const c = Math.floor(u.maxHp / 4); u.hp -= c; v.sub = true; v.subHp = c; blog(b, `${u.name} made a substitute (${c} HP).`); return 'done'; }
     case 'Shed Tail': { const c = Math.ceil(u.maxHp / 2); u.hp -= c; v.passSub = Math.floor(u.maxHp / 4); blog(b, `${u.name} shed its tail to make a substitute.`); v.sub = true; v.subHp = v.passSub; await selfSwitch(env, u, null, base, 'shed'); return 'done'; }
-    case 'Rest': u.hp = u.maxHp; u.status = 'slp'; u.slp = 2; blog(b, `${u.name} slept and became healthy! (asleep 2 turns)`); return 'done';
+    case 'Rest': if (b.teams) { heal(u, moveHeal(b, u, u, 1)); countHeal(b, u); } else u.hp = u.maxHp; u.status = 'slp'; u.slp = 2; blog(b, `${u.name} slept and ${u.hp < u.maxHp ? `recovered to ${u.hp} HP` : 'became healthy'}! (asleep 2 turns)`); return 'done';
     case 'Refresh': if (!['brn', 'psn', 'tox', 'par'].includes(u.status)) { blog(b, 'But it failed.'); return 'fail'; } u.status = null; blog(b, `${u.name} cured its status.`); return 'done';
     case 'Take Heart': if (u.status) { u.status = null; blog(b, `${u.name} cured its status.`); } blog(b, `${u.name}: ${applyStages(u, { spa: 1, spd: 1 }, b, u)}.`); return 'done';
     case 'Conversion': { const tp = getMove(u.moves?.[0])?.type; if (!tp || u.types.join() === tp) { blog(b, 'But it failed.'); return 'fail'; } u.types = [tp]; blog(b, `${u.name} became ${tp} type.`); return 'done'; }
@@ -3946,7 +3952,7 @@ async function selfOrFieldMove(env, u, base, targetIds) {
     case 'Stuff Cheeks': { eatNow(b, u); blog(b, `${u.name}: ${applyStages(u, { def: 2 }, b, u)}.`); return 'done'; }
     case 'Teatime': { let n = 0; for (const x of fieldUnits(b)) if (eatNow(b, x)) n++; if (!n) blog(b, 'No one had an item to eat.'); return 'done'; }
     case 'Tidy Up': { for (const x of fieldUnits(b)) if (x.v?.sub) { delete x.v.sub; delete x.v.subHp; } const n = clearTilesNear(b, u, 3); blog(b, `${u.name} tidied up${n ? ` (${n} hazard tile${n > 1 ? 's' : ''} cleared within 3 hexes)` : ''} and cleared every substitute: ${applyStages(u, { atk: 1, spe: 1 }, b, u)}.`); return 'done'; }
-    case 'Jungle Healing': case 'Lunar Blessing': for (const x of [u, ...allies(b, u)]) { const h = healBlocked(x) ? 0 : heal(x, x.maxHp / 4); if (x.status) x.status = null; blog(b, `${x.name} recovers ${h} HP and is cured.`); } return 'done';
+    case 'Jungle Healing': case 'Lunar Blessing': for (const x of [u, ...allies(b, u)]) { const h = healBlocked(x) ? 0 : heal(x, moveHeal(b, u, x, .25)); if (x.status) x.status = null; blog(b, `${x.name} recovers ${h} HP and is cured.`); } countHeal(b, u); return 'done';
     case 'Aromatherapy': case 'Heal Bell': for (const x of Object.values(b.units).filter(x => x.side === u.side && x.owner === u.owner && !x.fainted)) if (x.status) { x.status = null; x.slp = 0; blog(b, `${x.name} was cured.`); } blog(b, `${name} cured ${u.name}'s whole party.`); return 'done';
     case 'Destiny Bond': v.destinyBond = true; blog(b, `${u.name} is trying to take its foe down with it (until its next turn).`); return 'done';
     case 'Grudge': v.grudge = true; blog(b, `${u.name} bears a grudge — if a foe's move knocks it out before its next turn, that move loses all its PP.`); return 'done';
@@ -5348,6 +5354,7 @@ function aiScore(b, u, mv, t, usable, rnd) {
   const healMv = fx.heal || WEATHER_HEAL[mv.name];
   if (healMv) {
     if (hp === 100) add(-8 - 3, 'full HP');
+    else if (healFade(b, u) < .4) add(-4, 'its healing has worn down');
     else if (faster) add(-8, 'faster than target');
     else if (hp >= 70 && (rnd ? rnd() < .883 : true)) add(-3, 'HP still high');
     else add(ch(.922, 2), 'needs HP');
@@ -6221,6 +6228,7 @@ function rtEstimate(b, att, def, mv) {
 // Everything realtime.js borrows from the hex game, so moves, abilities, statuses and weather have one set of rules
 const rtGame = { beginBattle, turnStart: rtTurnStart, endTurnWork, runMove, movesOf, getMove, shapeOf, isSelfMove, estDamage: rtEstimate, aiScore, alreadyHas, moveAuto, redirectFor, aiThinking, tierOf, currentSpeed, fieldUnits, onField, isEnemy, stepsFrom, grounded,
   selfKO: new Set(['Explosion', 'Self-Destruct', 'Misty Explosion', 'Final Gambit', 'Memento', 'Healing Wish', 'Lunar Dance']),
+  healSize: (b, u, mv) => mv.name === 'Strength Sap' ? u.maxHp / Math.max(1, u.hpMult || 1) * .4 * healFade(b, u) : moveHeal(b, u, u, mv.name === 'Rest' ? 1 : mv.fx?.heal ? mv.fx.heal / 100 : .5),   // about how much HP it would give back
   heals: mv => mv.category === 'Status' && isSelfMove(mv) && !!(mv.fx?.heal || WEATHER_HEAL[mv.name] || EX_RECOVER.has(mv.name) || mv.name === 'Rest'),
   hidden: u => !!(u.v?.charging && SEMI_INVULN[u.v.charging.move]),   // mid-Fly, Dig, Dive…
   triggerTiles, placeUnit, aiHousekeeping, needsPlacement, resolveChoice, choiceOptions, boardTags, fieldText, timersText, blog, logCount, exEnd, exAlive, exScore,
@@ -6349,7 +6357,7 @@ function screenExhibition(id) {
         </div>
         <div><div style="font-weight:650;margin-bottom:6px">Longer battles</div>
           <div class="two">
-            <label class="field"><span>HP multiplier (everyone)</span><input type="number" id="exHpM" min="0.5" max="20" step="0.5" value="${st.hpMult || 1}"></label>
+            <label class="field"><span>HP multiplier (everyone)</span><input type="number" id="exHpM" min="0.5" max="20" step="0.5" value="${st.hpMult || 1}"><span class="muted" style="font-size:.8rem">Healing moves use normal HP, and each one a Pokémon uses heals 75% as much as its last.</span></label>
             <div><div class="muted" style="margin-bottom:6px">Lives</div>${seg([['none', 'None'], ['pokemon', 'Per Pokémon'], ['team', 'Per team']], st.livesMode || 'none', 'exlives')}
               ${(st.livesMode || 'none') !== 'none' ? `<label class="field" style="margin-top:6px"><span>${st.livesMode === 'team' ? 'Lives in each team\'s pool' : 'Extra lives for each Pokémon'}</span><input type="number" id="exLives" min="0" max="99" value="${st.lives || 1}"></label>` : ''}</div>
           </div>

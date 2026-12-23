@@ -207,7 +207,7 @@ const RT = (() => {
           if (smart(a)) {
             const share = u.hp / u.maxHp, up = Object.entries(mv.fx?.user || {}).filter(([, n]) => n > 0);
             if (G.selfKO.has(mv.name)) s = share <= .25 && rnd() < .5 ? 100.5 : 80;                             // Memento, Healing Wish
-            else if (G.heals(mv)) s = share <= T.healAt && u.v?.lastMove !== mv.name && danger(a) < u.maxHp * .45 && hit < 1 ? 103 : share < .7 ? 97 : 80;   // heal when hurt (not if the next hit undoes it, or it can finish its target), never twice in a row
+            else if (G.heals(mv)) s = share <= T.healAt && u.v?.lastMove !== mv.name && danger(a) < G.healSize(b, u, mv) * .9 && hit < 1 ? 103 : share < .7 ? 97 : 80;   // heal when hurt (not if the next hit undoes it, or it can finish its target), never twice in a row
             else if (up.length && G.isSelfMove(mv)) {                                                            // set up only when the next hit wouldn't hurt much
               const high = Math.max(...up.map(([k]) => u.stages?.[k] || 0)), left = u.hp - danger(a);
               s = high < 2 && share >= .6 && left > u.maxHp * .4 && hit < .6 ? (rnd() < T.setUp ? 101 : 97) : 85;
