@@ -122,9 +122,25 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
 .rt-hp .good { background: #43a047; } .rt-hp .mid { background: #f0a500; } .rt-hp .low { background: #e53935; }
 .rt-log > div { padding: 6px 0 6px 10px; border-left: 4px solid var(--line); margin-bottom: 6px; } .rt-tag { font-size: .7rem; padding: 1px 7px; margin-left: 4px; }
 .rt-st { font-size: .3px; font-weight: 800; text-anchor: middle; fill: #fff; stroke: #222; stroke-width: .09px; paint-order: stroke; } .rt-haz { opacity: .75; }
-.rt-field[hidden] { display: none; } .rt-field { position: absolute; top: 18px; left: 20px; }
+.rt-field[hidden] { display: none; } .rt-field { position: absolute; top: 8px; left: 8px; }
 .rt-log { max-height: 320px; overflow: auto; font-size: .92rem; }
 .rt-load { height: 14px; border-radius: 7px; background: var(--surface-2); overflow: hidden; } .rt-load i { display: block; height: 100%; width: 0; background: var(--accent); }
+.sbar { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 4px; max-height: 92px; overflow: auto; }
+.sbar > div { background: var(--surface-2); border-radius: 8px; padding: 3px 8px 5px; font-size: .8rem; line-height: 1.35; min-width: 0; } .sbar .out { opacity: .4; }
+.sbar .l { display: flex; gap: 6px; align-items: baseline; white-space: nowrap; } .sbar b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.sbar .h { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; } .sbar i { display: block; height: 100%; background: var(--c); }
+.rt-stage .sbar { margin-bottom: 6px; } #exScore { margin-bottom: 8px; }
+/* Compact exhibition teams */
+.xteams { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; align-items: start; }
+.xteam { border: 2px solid var(--line); border-radius: 12px; padding: 6px; cursor: pointer; min-width: 0; } .xteam.sel { border-color: var(--c); box-shadow: 0 0 0 1px var(--c); }
+.xhead { display: flex; align-items: center; gap: 5px; font-size: .88rem; } .xhead b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xbtn { border: 0; background: none; cursor: pointer; font-size: 1.05rem; width: 32px; height: 32px; padding: 0; color: inherit; }
+.xhead .sw { width: 14px; height: 14px; border-radius: 4px; flex: none; }
+.xadd .btn { padding: 6px 10px; } .xstart .btn, .xadd .btn { white-space: nowrap; }
+.xmons { display: flex; flex-wrap: wrap; gap: 1px; align-items: center; } .xmon { border: 0; background: var(--surface-2); border-radius: 7px; padding: 0; cursor: pointer; line-height: 0; min-height: 0; } .xmon .spr { width: 33px; height: 33px; }
+.xbench { flex-basis: 100%; font-size: .68rem; color: var(--muted); border-top: 1px dashed var(--line); line-height: 1.3; margin-top: 2px; }
+.xadd { display: flex; flex-direction: column; gap: 6px; background: var(--surface-2); border-radius: 12px; padding: 8px; }
+.xstart { position: sticky; bottom: 0; z-index: 5; display: flex; align-items: center; gap: 10px; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 8px 12px; box-shadow: var(--shadow); }
 /* Map board */
 .board { width: 100%; height: auto; max-height: 72vh; background: var(--surface-2); border-radius: 12px; display: block; user-select: none; -webkit-user-select: none; touch-action: manipulation; }
 .bgrid { display: flex; flex-direction: column; gap: 14px; }
@@ -1542,10 +1558,22 @@ const allStats = v => Object.fromEntries(STAT_KEYS.map(k => [k, v]));
 function lineOfSpecies(name) {
   return LINES_DATA.find(l => l.name === name) || LINES_DATA.find(l => l.path.some(q => q.name === name)) || null;
 }
-// Every species an exhibition can pick: everything on an evolution line (battle-only forms come in through battle)
-function exSpeciesList() {
-  const seen = new Set(); for (const l of LINES_DATA) for (const q of l.path) if (getPokemon(q.name)) seen.add(q.name);
-  return [...seen];
+// Every species an exhibition can pick: the whole Pokédex except battle-only forms (Zen Mode, Sunny Castform…), which happen in battle.
+// (It used to be only what's on a campaign evolution line, which left out Rayquaza, Latias, Steelix and 55 more — Jack, Dec 22 2026)
+const exSpeciesList = () => POKEDEX_DATA.filter(p => !p.battleFormOf).map(p => p.name);
+// Pokémon that no campaign line passes through but that aren't just another look of one that does (random picks include these)
+let EX_LOOSE = null;
+function exLoose() {
+  if (EX_LOOSE) return EX_LOOSE;
+  const inLine = new Set(LINES_DATA.flatMap(l => l.path.map(q => q.name))), same = p => Math.floor(p.dex) + '|' + STAT_KEYS.map(k => p.stats[k]).join() + p.types.join(), known = new Set(POKEDEX_DATA.filter(p => inLine.has(p.name)).map(same));
+  return EX_LOOSE = POKEDEX_DATA.filter(p => !p.battleFormOf && !inLine.has(p.name) && !known.has(same(p))).map(p => p.name);
+}
+// Smogon builds for a species: its own line's, else those of its closest relative (same Pokédex number, then same family)
+function exBuildsFor(species) {
+  const line = lineOfSpecies(species); if (line) return BUILDS_DATA?.[line.final] || [];
+  const p = getPokemon(species); if (!p) return [];
+  const kin = f => LINES_DATA.find(l => { const q = getPokemon(l.name); return q && f(q) && BUILDS_DATA?.[l.final]?.length; }), l = kin(q => Math.floor(q.dex) === Math.floor(p.dex)) || kin(q => q.family === p.family);
+  return l ? BUILDS_DATA[l.final] : [];
 }
 // How good a damaging move is for this Pokémon (no target in mind): power × accuracy × STAB × how well its attacking stat fits
 function exMoveValue(species, level, mv) {
@@ -1594,7 +1622,7 @@ function exBestMoves(species, level, pool) {
   for (const n of [...names].sort()) { if (picks.length >= 4) break; if (!picks.includes(n) && n !== 'Struggle') picks.push(n); }
   return picks.slice(0, 4);
 }
-const exBase = (species, level, line) => ({ uid: exUid(), species, final: line?.final ?? null, finalName: line?.name || species, level, shiny: false, gender: line ? rollGender(line.final) : 'N' });
+const exBase = (species, level, line) => ({ uid: exUid(), species, final: line?.final ?? null, finalName: line?.name || species, level, shiny: false, gender: line ? rollGender(line.final) : (g => g == null ? 'N' : typeof g === 'string' ? g : randInt(1000) < Math.round(g * 1000) ? 'M' : 'F')(getPokemon(species)?.gender) });
 // Standard: IVs all 31, EVs spread evenly (85 each), neutral nature (Hardy), first ability, best level-up moves
 function exStandard(species, level) {
   const line = lineOfSpecies(species), p = getPokemon(species);
@@ -1605,7 +1633,7 @@ function exStandard(species, level) {
 // cares about, 0 in the rest (as the sets intend). Each move slot takes the first option this species can learn (TMs count here);
 // a slot with none it can learn gets a Standard pick. No build for its line → Standard.
 function exSmogon(species, level, build = 0) {
-  const line = lineOfSpecies(species), bs = line ? (BUILDS_DATA?.[line.final] || []) : [], x = bs[build] || bs[0];
+  const line = lineOfSpecies(species), bs = exBuildsFor(species), x = bs[build] || bs[0];
   if (!x) return { ...exStandard(species, level), source: 'standard', note: 'No Smogon build for this line — Standard used' };
   const can = new Set(getMovepool(species).map(m => m.move)), moves = [];
   for (const slot of x.moves || []) { const m = slot.find(n => can.has(n) && getMove(n) && !moves.includes(n)); if (m) moves.push(m); }
@@ -1618,8 +1646,8 @@ function exSmogon(species, level, build = 0) {
 // Random: a random line, in the form it has at this level; random IVs (0–31), nature and ability; EVs as a wild Pokémon
 // of that level; four random moves from everything it can learn (any method).
 function exRandom(level) {
-  const lines = LINES_DATA.filter(l => getPokemon(formAtLevel(l.final, level))), line = lines[randInt(lines.length)];
-  const species = formAtLevel(line.final, level), opts = abilityOptions(species);
+  const lines = LINES_DATA.filter(l => getPokemon(formAtLevel(l.final, level))), loose = exLoose(), n = randInt(lines.length + loose.length), line = lines[n] || null;
+  const species = line ? formAtLevel(line.final, level) : loose[n - lines.length], opts = abilityOptions(species);
   const pool = [...new Set(getMovepool(species).map(m => m.move))].filter(n => getMove(n) && n !== 'Struggle');
   return { ...exBase(species, level, line), source: 'random', ivs: Object.fromEntries(STAT_KEYS.map(k => [k, randInt(32)])),
     evs: Object.fromEntries(STAT_KEYS.map(k => [k, 0])), nature: NATURE_NAMES[randInt(25)], ability: opts[randInt(opts.length)] || null,
@@ -2866,6 +2894,7 @@ function moveBlockedWhy(b, u, name, ignorePP) {
   if (v.taunt > 0 && mv.category === 'Status') return 'Taunted: no status moves';
   if (v.disable?.move === name) return 'Disabled';
   if (v.torment && v.lastMove === name) return 'Tormented: not twice in a row';
+  if (name === 'Blood Moon' && v.lastMove === name) return 'not twice in a row';
   if (healBlocked(u) && HEAL_MOVES.has(name)) return 'Heal Block';
   if (v.throatChop > 0 && mv.tags?.includes('Sound')) return 'Throat Chop: no sound moves';
   if (timerOn(b, 'gravity') && GRAVITY_BANNED.has(name)) return 'Gravity';
@@ -6198,7 +6227,7 @@ function rtInput(ex) {
 }
 // ---- One exhibition: setup, then the battle ----
 function screenExhibition(id) {
-  let ex, campaigns = null, rtBusy = false;
+  let ex, campaigns = null, rtBusy = false, pickTeam = null, randN = 1, keepTyping = false;   // pickTeam: the team new Pokémon go to
   const path = EX(id), upd = patch => DB.update(path, exPack(patch)).catch(saveErr);
   const setTeams = teams => upd({ teams });
   const draw = () => {
@@ -6250,7 +6279,8 @@ function screenExhibition(id) {
   };
   // Battle: the same battle screen campaigns use, saving into this exhibition
   const drawBattle = () => {
-    if (!document.getElementById('exBattle')) app.innerHTML = `<div class="row" style="margin-bottom:12px"><button class="btn small ghost" onclick="go('#/x')">◀ Exhibitions</button><h2 style="margin:0">${esc(ex.name || 'Exhibition')}</h2><div class="spacer"></div><div class="row" id="exPlay"></div></div><div id="exBattle"></div>`;
+    if (!document.getElementById('exBattle')) app.innerHTML = `<div class="row" style="margin-bottom:12px"><button class="btn small ghost" onclick="go('#/x')">◀ Exhibitions</button><h2 style="margin:0">${esc(ex.name || 'Exhibition')}</h2><div class="spacer"></div><div class="row" id="exPlay"></div></div><div id="exScore"></div><div id="exBattle"></div>`;
+    { const b = ex.battle, all = Object.values(b.units); document.getElementById('exScore').innerHTML = RT.scoreboard(b.teams.map(t => { const mine = all.filter(u => u.side === t.id); return { name: t.name, color: t.color, left: mine.filter(u => !u.fainted).length, of: mine.length, kos: b.teamKOs?.[t.id] || 0, lives: b.lives?.mode === 'team' ? b.teamLives?.[t.id] || 0 : null, hp: mine.reduce((p, u) => p + u.hp, 0) / (mine.reduce((p, u) => p + u.maxHp, 0) || 1) }; }), esc); }
     const st = ex.settings || {}, paused = st.play === false, speed = EX_SPEEDS[st.speed] ? st.speed : 'normal';
     const pl = document.getElementById('exPlay');
     if (pl) { pl.innerHTML = `<button class="btn small ${paused ? 'primary' : ''}" id="exPP">${paused ? '▶ Play' : '⏸ Pause'}</button>${seg(Object.entries(EX_SPEEDS).map(([k, v]) => [k, v[0]]), speed, 'exspeed')}`;
@@ -6273,12 +6303,18 @@ function screenExhibition(id) {
     const zones = st.starts === 'ffa' ? {} : exZones(map, teams, t => exOutCount(ex, t));
     const total = teams.reduce((a, t) => a + (t.roster || []).length, 0);
     const rt = st.style === 'rt', hexOnly = rt ? ' style="display:none"' : '';   // options the real-time style doesn't use are hidden (their values are kept for hex battles)
-    const monRow = (t, m, i) => `<div class="unitrow"><span class="ring" style="border-color:${esc(t.color)}">${monImg(m.species, m.shiny, 'spr xs')}</span>
-      <div style="flex:1;min-width:0"><div><b>${esc(m.species)}</b>${genderSym(m.gender)} <span class="pill">${{ standard: 'Standard', smogon: 'Smogon', random: 'Random', copy: 'Copy' }[m.source] || ''}</span>${m.source === 'smogon' && m.build ? ` <span class="muted" style="font-size:.8rem">${esc(m.build)}</span>` : ''}${m.copiedFrom ? ` <span class="muted" style="font-size:.8rem">from ${esc(m.copiedFrom)}</span>` : ''}</div>
-        <div class="muted" style="font-size:.85rem">${esc(m.nature || '')} · ${esc(lockedAbility(m.final) || m.ability || '')} · ${(m.moves || []).map(esc).join(', ')}</div></div>
-      ${locked ? `<span class="muted">Lv ${m.level}</span>` : `<label class="row" style="gap:4px"><span class="muted">Lv</span><input type="number" min="1" max="100" value="${m.level}" data-mlv="${t.id}|${i}" style="width:64px"></label>`}
-      ${m.source === 'smogon' ? (() => { const bs = BUILDS_DATA?.[m.final] || []; return bs.length > 1 ? `<select data-mbuild="${t.id}|${i}" style="max-width:120px">${bs.map((x, j) => `<option value="${j}" ${j === (m.buildIdx || 0) ? 'selected' : ''}>${esc(x.build || 'Build ' + (j + 1))}</option>`).join('')}</select>` : ''; })() : ''}
-      ${locked ? '' : `<div style="display:flex;flex-direction:column;gap:4px"><button class="icon-btn" data-mup="${t.id}|${i}" title="Move up (the first ones start, the rest come off the bench in this order)" ${i ? '' : 'disabled style="opacity:.3"'}>▲</button><button class="icon-btn" data-mdel="${t.id}|${i}" title="Remove">✕</button></div>`}</div>`;
+    if (!teams.some(t => t.id === pickTeam)) pickTeam = teams[0]?.id;
+    // Compact teams: pictures only, in columns. Tap a picture for its details; tap a team to add to it.
+    const teamCard = t => { const ros = t.roster || [], out = exOutCount(ex, t);
+      return `<div class="xteam ${!locked && t.id === pickTeam ? 'sel' : ''}" style="--c:${esc(t.color)}" data-tpick="${t.id}">
+        <div class="xhead"><span class="sw" style="background:${esc(t.color)}"></span><b>${esc(t.name)}</b><span class="muted">${ros.length}</span>${rt ? '' : `<button class="xbtn" data-tai="${t.id}" title="Who plays this team: tap to switch">${(t.ai ?? true) ? '🤖' : '🎮'}</button>`}${locked && fixedTeams ? '' : `<button class="xbtn" data-tedit="${t.id}" title="Name, color, level…">⚙</button>`}</div>
+        <div class="xmons">${ros.map((m, i) => `${i === out ? '<span class="xbench">bench</span>' : ''}<button class="xmon" data-mon="${t.id}|${i}" title="${esc(m.species)} · Lv ${m.level}">${monImg(m.species, m.shiny, 'spr xs')}</button>`).join('') || '<span class="muted" style="font-size:.8rem">Empty</span>'}</div></div>`; };
+    const teamsHTML = `<div class="card stack" style="--gap:10px">
+        <div class="row"><h2 style="margin:0">Teams</h2><span class="muted">${total} Pokémon</span><div class="spacer"></div>${fixedTeams ? '' : '<button class="btn small" id="exTeam">＋ Team</button>'}</div>
+        ${locked ? '' : `<div class="xadd"><div class="row" style="gap:6px"><span class="muted" style="font-size:.85rem">Add to</span><span class="pill"><span class="sw" style="background:${esc(teams.find(t => t.id === pickTeam)?.color || '#999')}"></span><b>${esc(teams.find(t => t.id === pickTeam)?.name || '')}</b></span><span class="muted" style="font-size:.8rem">(tap a team to switch)</span></div>
+          <div class="row" style="gap:6px"><input type="text" list="exSpecies" placeholder="Species…" data-tsp style="flex:1;min-width:130px"><button class="btn small" data-tadd data-src="standard">+ Standard</button><button class="btn small" data-tadd data-src="smogon">+ Smogon</button></div>
+          <div class="row" style="gap:6px"><input type="number" min="1" max="99" value="${randN}" data-trn style="width:60px" aria-label="How many random Pokémon"><button class="btn small" data-trand="one">🎲 Random</button><button class="btn small" data-trand="all">🎲 All teams</button><button class="btn small" data-tcopy title="Copy from a campaign">Copy…</button></div></div>`}
+        <div class="xteams">${teams.map(teamCard).join('')}</div></div>`;
     app.innerHTML = `<div class="row" style="margin-bottom:12px">${isMatch ? `<button class="btn small ghost" onclick="go('#/x/${ex.leagueId}')">◀ Back to the league</button>` : `<button class="btn small ghost" onclick="go('#/x')">◀ Exhibitions</button>`}<div class="spacer"></div>${isMatch ? '' : `<button class="btn small ghost" id="exDel">Delete ${isLeague ? 'season / tournament' : 'exhibition'}</button>`}</div>
     ${isMatch ? `<div class="banner warn"><b>${esc(ex.name)}</b> — ${locked ? 'rosters are locked for this league' : 'roster changes here carry over to the league'}. Pick this match's map, then start.</div>` : ''}
     <div class="stack">
@@ -6286,9 +6322,13 @@ function screenExhibition(id) {
         <label class="field"><span>Name</span><input type="text" id="exName" value="${esc(ex.name || '')}" maxlength="60"></label>
         ${isMatch ? '' : `<div><div class="muted" style="margin-bottom:6px">Battle style${isLeague ? ' (every match)' : ''}</div>${seg(Object.entries(EX_STYLES), st.style || 'hex', 'exbs')}
           ${st.style === 'rt' ? `<div class="banner warn" style="margin-top:8px;font-size:.9rem">Watch only: the computer plays every team. The battle is worked out first, then you watch it. Up to ${RT.LIMITS.total} Pokémon in all, on any number of teams. Moves, statuses, abilities, weather and hazards work as in hex battles; area moves go through walls, ranged moves don't.</div>` : ''}</div>`}
+      </div>
+      ${isLeague ? leagueCard() : ''}
+      ${teamsHTML}
+      <div class="card stack"><h2 style="margin:0">Battle settings</h2>
         <div class="two">
           <div${locked ? ' hidden' : ''}><div class="muted" style="margin-bottom:6px">Level for everyone</div><div class="row"><input type="number" id="exLv" min="1" max="100" value="${st.level || 50}" style="width:80px"><button class="btn small" id="exLvAll">Set everyone</button></div>
-            <div class="muted" style="font-size:.8rem;margin-top:4px">New Pokémon start at this level. Teams and single Pokémon can be changed below.</div></div>
+            <div class="muted" style="font-size:.8rem;margin-top:4px">New Pokémon start at this level. To change one team tap its ⚙; for one Pokémon tap its picture.</div></div>
           <div><div class="muted" style="margin-bottom:6px">Out at once (per team)</div><div class="row"><input type="number" id="exOut" min="0" max="999" value="${st.out || 0}" style="width:80px"><span class="muted">0 = the whole team</span></div></div>
         </div>
         <div class="two">
@@ -6310,7 +6350,6 @@ function screenExhibition(id) {
           </div>
           <div class="muted" style="font-size:.8rem">${rt ? 'When time runs out' : "Turn limit: total turns ÷ Pokémon that have been on the field. When it's reached"}, the team with the most KOs wins (ties: most HP left).</div></div>
       </div>
-      ${isLeague ? leagueCard() : ''}
       <div class="card stack">
         <div class="row"><h2 style="margin:0">${isLeague ? 'Map for the first match' : 'Map'}</h2><div class="spacer"></div><span class="muted">${map.w} × ${map.h}${rt ? '' : ` · ${map.cells.length - (map.blocked || []).length} open hexes`}</span></div>
         <div class="two">
@@ -6324,29 +6363,14 @@ function screenExhibition(id) {
         <div class="row"><button class="btn small" id="exMap">🎲 New map</button><span class="muted" style="font-size:.85rem">${rt ? (st.starts === 'ffa' ? 'Free for all: everyone starts at a random spot.' : 'Team zones (◆): each team starts in its own area. The hexes here only show the size and the walls; Pokémon walk freely.') : st.starts === 'ffa' ? 'Free for all: every Pokémon can start on any open hex (the computer scatters its own).' : 'Team zones (◆) are lit when you place; any open hex still works.'}</span></div>
         <svg class="board" id="exBoard" data-view="exsetup"></svg>
       </div>
-      ${teams.map(t => `<div class="card stack">
-        <div class="row">${fixedTeams ? `<span class="sw" style="background:${esc(t.color)};width:22px;height:22px"></span><h2 style="margin:0;flex:1">${esc(t.name)}</h2>` : `<input type="color" value="${esc(t.color)}" data-tcolor="${t.id}" style="width:44px;height:40px;padding:0;border:none;background:none">
-          <input type="text" value="${esc(t.name)}" data-tname="${t.id}" maxlength="30" style="flex:1;min-width:120px">`}
-          <button class="chip ${(t.ai ?? true) ? 'on' : ''}" data-tai="${t.id}"${hexOnly}>${(t.ai ?? true) ? '🤖 Computer' : '🎮 You'}</button>
-          ${teams.length > 2 && !fixedTeams ? `<button class="icon-btn" data-tdel="${t.id}" title="Remove team">✕</button>` : ''}</div>
-        <div class="row"><span class="muted">${(t.roster || []).length} Pokémon</span><div class="spacer"></div>${locked ? '' : `<input type="number" min="1" max="100" value="${st.level || 50}" data-tlvv="${t.id}" style="width:70px"><button class="btn small ghost" data-tlv="${t.id}">Set team level</button>`}</div>
-        ${(t.roster || []).map((m, i) => monRow(t, m, i)).join('') || '<div class="muted">No Pokémon yet.</div>'}
-        ${locked ? '' : `<div class="row" style="gap:6px">
-          <input type="text" list="exSpecies" placeholder="Species…" data-tsp="${t.id}" style="flex:1;min-width:140px">
-          <button class="btn small" data-tadd="${t.id}" data-src="standard">+ Standard</button>
-          <button class="btn small" data-tadd="${t.id}" data-src="smogon">+ Smogon</button>
-        </div>
-        <div class="row" style="gap:6px"><input type="number" min="1" max="99" value="1" data-trn="${t.id}" style="width:64px"><button class="btn small" data-trand="${t.id}">🎲 Add random</button>
-          <button class="btn small" data-tcopy="${t.id}">Copy from a campaign</button></div>`}
-      </div>`).join('')}
-      <div class="row">${fixedTeams ? '' : '<button class="btn" id="exTeam">＋ Add team</button>'}<div class="spacer"></div><span class="muted">${total} Pokémon on ${teams.length} teams</span><button class="btn primary" id="exStart">▶ ${isLeague ? 'Start' : 'Start battle'}</button></div>
+      <div class="xstart"><span class="muted">${total} Pokémon on ${teams.length} teams</span><div class="spacer"></div><button class="btn primary" id="exStart">▶ ${isLeague ? 'Start' : 'Start battle'}</button></div>
     </div>
     <datalist id="exSpecies">${exSpeciesList().map(n => `<option value="${esc(n)}">`).join('')}</datalist>`;
     renderBoard(document.getElementById('exBoard'), { cells: map.cells, blocked: map.blocked,
       tiles: Object.entries(zones).flatMap(([tid, ks]) => ks.map(k => ({ key: k, text: '◆', color: teams.find(t => t.id === tid)?.color || 'var(--accent)' }))) }, null);
     const $ = id2 => document.getElementById(id2), each = (sel, f) => app.querySelectorAll(sel).forEach(x => f(x));
     const teamIdx = tid => teams.findIndex(t => t.id === tid);
-    const withTeam = (tid, f) => { const ts = clone(teams), t = ts[teamIdx(tid)]; if (!t) return; f(t, ts); setTeams(ts); };
+    const withTeam = (tid, f) => { const ts = clone(teams), t = ts[teamIdx(tid)]; if (!t) return; f(t, ts); return setTeams(ts); };
     const lvl = () => Math.max(1, Math.min(100, +$('exLv').value || st.level || 50));
     $('exName').onchange = e => upd({ name: e.target.value.trim() || (isLeague ? 'Tournament' : 'Exhibition') });
     $('exLv').onchange = () => upd({ 'settings.level': lvl() });
@@ -6371,25 +6395,21 @@ function screenExhibition(id) {
       if (!confirm(`Delete "${ex.name || 'Exhibition'}"${isLeague ? ' and all of its matches' : ''}? This can't be undone.`)) return;
       if (isLeague) for (const m of ex.league?.matches || []) if (m.exId) await DB.remove(EX(m.exId)).catch(() => {});
       await DB.remove(path).catch(saveErr); go('#/x'); };
-    each('[data-tname]', x => x.onchange = () => withTeam(x.dataset.tname, t => { t.name = x.value.trim() || t.name; }));
-    each('[data-tcolor]', x => x.onchange = () => withTeam(x.dataset.tcolor, t => { t.color = x.value; }));
+    each('[data-tpick]', x => x.onclick = e => { if (locked || e.target.closest('button') || pickTeam === x.dataset.tpick) return; pickTeam = x.dataset.tpick; const v = app.querySelector('[data-tsp]')?.value; draw(); const sp = app.querySelector('[data-tsp]'); if (sp && v) sp.value = v; });
     each('[data-tai]', x => x.onclick = () => withTeam(x.dataset.tai, t => { t.ai = !(t.ai ?? true); }));
-    each('[data-tdel]', x => x.onclick = () => { const t = teams[teamIdx(x.dataset.tdel)]; if ((t.roster || []).length && !confirm(`Remove ${t.name} and its ${t.roster.length} Pokémon?`)) return; setTeams(teams.filter(y => y.id !== t.id)); });
-    each('[data-tlv]', x => x.onclick = () => { const L = +app.querySelector(`[data-tlvv="${x.dataset.tlv}"]`).value || 50; withTeam(x.dataset.tlv, t => { t.roster = (t.roster || []).map(m => exRelevel(m, L)); }); });
-    each('[data-tadd]', x => x.onclick = () => {
-      const tid = x.dataset.tadd, name = app.querySelector(`[data-tsp="${tid}"]`).value.trim(), sp = exSpeciesList().find(n => n.toLowerCase() === name.toLowerCase());
+    each('[data-tedit]', x => x.onclick = () => teamModal(x.dataset.tedit));
+    each('[data-mon]', x => x.onclick = () => { const [tid, i] = x.dataset.mon.split('|'); monModal(tid, +i); });
+    const addSpecies = src => {
+      const box = app.querySelector('[data-tsp]'), name = box.value.trim(), sp = exSpeciesList().find(n => n.toLowerCase() === name.toLowerCase());
       if (!sp) return toast(name ? `No Pokémon called "${name}"` : 'Type a species first');
-      const m = x.dataset.src === 'smogon' ? exSmogon(sp, lvl()) : exStandard(sp, lvl());
-      if (m.note) toast(m.note);
-      withTeam(tid, t => { t.roster = [...(t.roster || []), m]; });
-    });
-    each('[data-trand]', x => x.onclick = () => { const n = Math.max(1, Math.min(99, +app.querySelector(`[data-trn="${x.dataset.trand}"]`).value || 1)); withTeam(x.dataset.trand, t => { t.roster = [...(t.roster || []), ...Array.from({ length: n }, () => exRandom(lvl()))]; }); });
-    each('[data-tcopy]', x => x.onclick = () => copyModal(x.dataset.tcopy));
-    const at = s2 => { const [tid, i] = s2.split('|'); return [tid, +i]; };
-    each('[data-mup]', x => x.onclick = () => { const [tid, i] = at(x.dataset.mup); if (+i > 0) withTeam(tid, t => { const [m] = t.roster.splice(+i, 1); t.roster.splice(+i - 1, 0, m); }); });
-    each('[data-mdel]', x => x.onclick = () => { const [tid, i] = at(x.dataset.mdel); withTeam(tid, t => { t.roster.splice(i, 1); }); });
-    each('[data-mlv]', x => x.onchange = () => { const [tid, i] = at(x.dataset.mlv); withTeam(tid, t => { t.roster[i] = exRelevel(t.roster[i], +x.value || 1); }); });
-    each('[data-mbuild]', x => x.onchange = () => { const [tid, i] = at(x.dataset.mbuild); withTeam(tid, t => { const m = t.roster[i]; t.roster[i] = { ...exSmogon(m.species, m.level, +x.value), uid: m.uid, gender: m.gender, buildIdx: +x.value }; }); });
+      const m = src === 'smogon' ? exSmogon(sp, lvl()) : exStandard(sp, lvl()); if (m.note) toast(m.note);
+      box.value = ''; keepTyping = true; withTeam(pickTeam, t => { t.roster = [...(t.roster || []), m]; });
+    };
+    each('[data-tadd]', x => x.onclick = () => addSpecies(x.dataset.src));
+    each('[data-tsp]', x => { x.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); addSpecies('standard'); } }; if (keepTyping && matchMedia('(hover: hover)').matches) x.focus({ preventScroll: true }); keepTyping = false; });   // on a computer: type, Enter, type, Enter…
+    each('[data-trand]', x => x.onclick = () => { randN = Math.max(1, Math.min(99, +app.querySelector('[data-trn]').value || 1)); const ts = clone(teams), L = lvl();
+      for (const t of ts) if (x.dataset.trand === 'all' || t.id === pickTeam) t.roster = [...(t.roster || []), ...Array.from({ length: randN }, () => exRandom(L))]; setTeams(ts); });
+    each('[data-tcopy]', x => x.onclick = () => copyModal(pickTeam));
     $('exStart').onclick = () => {
       const ready = teams.filter(t => (t.roster || []).length);
       if (ready.length < 2) return toast('At least two teams need Pokémon');
@@ -6400,6 +6420,39 @@ function screenExhibition(id) {
       upd({ phase: 'battle', battle: b });
     };
   };
+  const saveTeam = (tid, f) => { const ts = clone(ex.teams || []), t = ts.find(x => x.id === tid); if (t) f(t, ts); return setTeams(ts); };
+  const canEdit = () => !(ex.leagueId && ex.rosterMode !== 'editable');
+  // One Pokémon's details (opened by tapping its picture)
+  const monModal = (tid, i) => openModal((card, close, redraw) => {
+    const t = (ex.teams || []).find(x => x.id === tid), m = t?.roster?.[i]; if (!m) return close();
+    const ok = canEdit(), bs = m.source === 'smogon' ? exBuildsFor(m.species) : [], save = async f => { await saveTeam(tid, f); setTimeout(redraw, 60); };
+    card.innerHTML = `<div class="row">${monImg(m.species, m.shiny, 'spr')}<div style="flex:1;min-width:0"><h2 style="margin:0">${esc(m.species)}${genderSym(m.gender)}</h2><div class="muted"><span class="sw" style="background:${esc(t.color)}"></span> ${esc(t.name)} · ${i + 1} of ${t.roster.length} · ${{ standard: 'Standard', smogon: 'Smogon', random: 'Random', copy: 'Copy' }[m.source] || ''}${m.copiedFrom ? ` from ${esc(m.copiedFrom)}` : ''}</div></div></div>
+      <div>${esc(m.nature || '')} · ${esc(lockedAbility(m.final) || m.ability || '')}<br><span class="muted">${(m.moves || []).map(esc).join(', ')}</span></div>
+      ${ok ? `<div class="row"><label class="row" style="gap:6px"><span class="muted">Level</span><input type="number" min="1" max="100" value="${m.level}" id="mmLv" style="width:76px"></label>
+        ${bs.length > 1 ? `<select id="mmBuild" style="flex:1;min-width:140px">${bs.map((x, j) => `<option value="${j}" ${j === (m.buildIdx || 0) ? 'selected' : ''}>${esc(x.build || 'Build ' + (j + 1))}</option>`).join('')}</select>` : ''}</div>
+      <div class="row"><button class="btn small" id="mmL" ${i ? '' : 'disabled'}>◀ Earlier</button><button class="btn small" id="mmR" ${i < t.roster.length - 1 ? '' : 'disabled'}>Later ▶</button><span class="muted" style="font-size:.8rem;flex:1">The first ones start; the rest come off the bench in this order.</span></div>` : `<div class="muted">Level ${m.level}</div>`}
+      <div class="row">${ok ? '<button class="btn small ghost" id="mmDel">Remove</button>' : ''}<div class="spacer"></div><button class="btn primary" id="mmX">Done</button></div>`;
+    const q = s2 => card.querySelector(s2); q('#mmX').onclick = close; if (!ok) return;
+    const swap = d => async () => { await saveTeam(tid, x => { const [y] = x.roster.splice(i, 1); x.roster.splice(i + d, 0, y); }); i += d; setTimeout(redraw, 60); };
+    q('#mmL').onclick = swap(-1); q('#mmR').onclick = swap(1);
+    q('#mmDel').onclick = () => { saveTeam(tid, x => { x.roster.splice(i, 1); }); close(); };
+    q('#mmLv').onchange = e => save(x => { x.roster[i] = exRelevel(x.roster[i], +e.target.value || 1); });
+    if (q('#mmBuild')) q('#mmBuild').onchange = e => save(x => { const y = x.roster[i]; x.roster[i] = { ...exSmogon(y.species, y.level, +e.target.value), uid: y.uid, gender: y.gender, buildIdx: +e.target.value }; });
+  });
+  // One team's name, color and level
+  const teamModal = tid => openModal((card, close) => {
+    const t = (ex.teams || []).find(x => x.id === tid); if (!t) return close();
+    const fixed = !!ex.leagueId;
+    card.innerHTML = `<h2 style="margin:0">${esc(t.name)}</h2>
+      ${fixed ? '' : `<div class="row"><input type="color" value="${esc(t.color)}" id="tmC" style="width:48px;height:44px;padding:0;border:none;background:none"><input type="text" value="${esc(t.name)}" id="tmN" maxlength="30" style="flex:1;min-width:120px"></div>`}
+      <div class="row"><span class="muted">Whole team's level</span><input type="number" min="1" max="100" value="${ex.settings?.level || 50}" id="tmL" style="width:76px"><button class="btn small" id="tmLv">Set</button></div>
+      <div class="row">${(t.roster || []).length ? '<button class="btn small ghost" id="tmClr">Empty the team</button>' : ''}${!fixed && (ex.teams || []).length > 2 ? '<button class="btn small ghost" id="tmDel">Remove team</button>' : ''}<div class="spacer"></div><button class="btn primary" id="tmX">Done</button></div>`;
+    const q = s2 => card.querySelector(s2);
+    q('#tmX').onclick = () => { const n = q('#tmN')?.value.trim(), c = q('#tmC')?.value; if (!fixed && (n !== t.name || c !== t.color)) saveTeam(tid, x => { x.name = n || x.name; x.color = c; }); close(); };
+    q('#tmLv').onclick = () => { saveTeam(tid, x => { x.roster = (x.roster || []).map(m => exRelevel(m, +q('#tmL').value || 50)); }); toast('Level set'); };
+    if (q('#tmClr')) q('#tmClr').onclick = () => { if (confirm(`Remove all ${t.roster.length} Pokémon from ${t.name}?`)) { saveTeam(tid, x => { x.roster = []; }); close(); } };
+    if (q('#tmDel')) q('#tmDel').onclick = () => { if (!(t.roster || []).length || confirm(`Remove ${t.name} and its ${t.roster.length} Pokémon?`)) { setTeams(ex.teams.filter(x => x.id !== tid)); close(); } };
+  });
   // ---- Season / tournament: the extra setup card, starting it, and the hub ----
   const H2H = ['single', 'double', 'roundrobin', 'groups'];
   const ordinal = n => { const sf = ['th', 'st', 'nd', 'rd'], v = n % 100; return n + (sf[(v - 20) % 10] || sf[v] || sf[0]); };   // these are always head to head

@@ -320,6 +320,8 @@ const RT = (() => {
   /* ═══ 2. WATCH IT ══════════════════════════════════════════════════
      play(el, rec, { esc, onEnd, seen })  draws the recording into el. onEnd() runs the first time the result is shown. */
   const COLOR = { Normal: '#9a9a80', Fire: '#f08030', Water: '#5b8df0', Grass: '#5fb548', Electric: '#e8bd1a', Ice: '#6fc7c7', Fighting: '#c03028', Poison: '#a040a0', Ground: '#cfae55', Flying: '#9484e0', Psychic: '#f85888', Bug: '#98a820', Rock: '#b09a38', Ghost: '#705898', Dragon: '#7038f8', Dark: '#705848', Steel: '#9a9ab8', Fairy: '#e288a0' };
+  // The scoreboard strip (hex exhibitions use it too): one small box per team — Pokémon left, KOs, shared lives, and a bar for the team's HP
+  const scoreboard = (teams, esc) => `<div class="sbar">${teams.map(x => `<div class="${x.left ? '' : 'out'}" style="--c:${esc(x.color)}"><div class="l"><span class="sw" style="background:${esc(x.color)};width:10px;height:10px;border-radius:3px"></span><b>${esc(x.name)}</b><span title="Pokémon left">${x.left}/${x.of}</span><span title="KOs">⚔${x.kos}</span>${x.lives != null ? `<span title="Lives left">♥${x.lives}</span>` : ''}</div><div class="h"><i style="width:${(x.hp * 100).toFixed(1)}%"></i></div></div>`).join('')}</div>`;
   const SPEEDS = [0.5, 1, 2, 4];
   const clock = s => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
   function play(el, rec, { esc, onEnd, seen }) {
@@ -327,7 +329,7 @@ const RT = (() => {
     const teamOf = Object.fromEntries(rec.teams.map(t => [t.id, t]));
     let t = seen ? rec.dur : 0, playing = !seen, rate = 1, follow = true, shown = -1, last = 0, cam = null, ended = false;
     el.innerHTML = `<div class="rt">
-      <div class="card rt-stage"><svg class="rt-map" preserveAspectRatio="xMidYMid meet"></svg><span class="pill rt-field" hidden></span><div class="rt-end" hidden></div></div>
+      <div class="card rt-stage"><div data-score></div><div style="position:relative"><svg class="rt-map" preserveAspectRatio="xMidYMid meet"></svg><span class="pill rt-field" hidden></span></div><div class="rt-end" hidden></div></div>
       <div class="card stack rt-ctl">
         <div class="row"><span class="rt-time"></span><input type="range" class="rt-bar" min="0" max="${rec.dur}" step="0.05" aria-label="Battle time"></div>
         <div class="row"><button class="btn small primary" data-pp></button><button class="btn small" data-back>↺ 5 s</button>
@@ -418,6 +420,7 @@ const RT = (() => {
           const f = x.hp / x.max; nm.textContent = x.name; r.classList.toggle('out', x.hp <= 0); hp.textContent = x.hp > 0 ? `${x.hp}/${x.max}` : 'KO'; bar.style.width = f * 100 + '%'; bar.className = f > .5 ? 'good' : f > .2 ? 'mid' : 'low';
           tags.innerHTML = [off ? 'Bench' : '', Array.isArray(lv) && lv[i] > 0 ? '♥' + lv[i] : '', ...(x.tag ? x.tag.replace(/PER (\d+)/, 'PER$1').split(' ') : [])].filter(Boolean).map(v => `<span class="pill rt-tag">${esc(v)}</span>`).join(''); });
         rec.teams.forEach(tm => { const mine = s.filter((_, i) => rec.units[i].side === tm.id); el.querySelector(`[data-left="${CSS.escape(tm.id)}"]`).textContent = [`${mine.filter(x => x.hp > 0).length} of ${mine.length} left`, `${tk[tm.id] || 0} KO${tk[tm.id] === 1 ? '' : 's'}`, lv && !Array.isArray(lv) ? `♥ ${lv[tm.id] || 0}` : ''].filter(Boolean).join(' · '); });
+        $('[data-score]').innerHTML = scoreboard(rec.teams.map(tm => { const mine = s.filter((_, i) => rec.units[i].side === tm.id); return { name: tm.name, color: tm.color, left: mine.filter(x => x.hp > 0).length, of: mine.length, kos: tk[tm.id] || 0, lives: lv && !Array.isArray(lv) ? lv[tm.id] || 0 : null, hp: mine.reduce((p, x) => p + x.hp, 0) / (mine.reduce((p, x) => p + x.max, 0) || 1) }; }), esc);
         $('.rt-log').innerHTML = rec.ev.slice(Math.max(0, n - 90), n).filter(e => e.l).slice(-30).reverse().map(line).join('') || '<span class="muted">Nobody has attacked yet.</span>'; }
       const over = t >= rec.dur, end = $('.rt-end');
       if (over && end.hidden) { const w = teamOf[rec.winner], mvp = [...rec.units].sort((p, q) => q.kos - p.kos || q.dealt - p.dealt)[0];
@@ -436,5 +439,5 @@ const RT = (() => {
     const frame = now => { if (!svg.isConnected) return; const dt = Math.min(.1, (now - (last || now)) / 1000); last = now; if (playing) t = Math.min(rec.dur, t + dt * rate); if (playing || dt) draw(dt); requestAnimationFrame(frame); };
     buttons(); draw(); requestAnimationFrame(frame);
   }
-  return { simulate, play, pack, unpack, LIMITS, VERSION, dials: T };
+  return { simulate, play, scoreboard, pack, unpack, LIMITS, VERSION, dials: T };
 })();
