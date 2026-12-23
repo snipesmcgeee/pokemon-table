@@ -1974,7 +1974,7 @@ function exSpendLife(b, v) {
   else { const left = b.teamLives?.[v.side] || 0; if (left <= 0) return false; b.teamLives = { ...b.teamLives, [v.side]: left - 1 }; }
   const bench = Object.values(b.units).some(x => x.side === v.side && x.owner === v.owner && !x.fainted && !x.out), last = b.needs?.[b.needs.length - 1];
   if (bench && last && last.side === v.side && last.owner === v.owner) b.needs = b.needs.slice(0, -1);   // it replaces itself: drop the bench pick faint() just asked for
-  v.fainted = false; v.out = true; v.pos = b.noMap ? 'table' : null; v.hp = v.maxHp; v.status = null; v.slp = 0; v.tox = 0; v.stages = Object.fromEntries(STAGE_KEYS.map(k => [k, 0])); v.meter = 0; delete v.koBy;
+  v.fainted = false; v.out = true; v.pos = b.noMap ? 'table' : null; v.hp = v.maxHp; v.status = null; v.slp = 0; v.tox = 0; v.stages = Object.fromEntries(STAGE_KEYS.map(k => [k, 0])); v.meter = 0; delete v.koBy; delete v.healsN;   // a fresh life: its healing moves are back to full strength too
   const left = mode === 'pokemon' ? v.lives : b.teamLives[v.side];
   blog(b, `${v.name} is back in the fight! (${left} ${mode === 'pokemon' ? `more ${left === 1 ? 'life' : 'lives'}` : `team ${left === 1 ? 'life' : 'lives'} left`})`);
   if (b.noMap && b.started) { enterField(b, v); applyHealingWish(b, v); }
