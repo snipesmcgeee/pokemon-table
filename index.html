@@ -4321,6 +4321,7 @@ function useKind(b, u, r) {
   if (r.k === 'cheek') { if (u.status) { blog(b, `${u.name}'s ${via} cured its ${STATUS_NAME[u.status].toLowerCase()} status.`); u.status = null; u.slp = 0; } blog(b, `${u.name}'s ${via} restores ${heal(u, u.maxHp / 3)} HP.`); }
   if (r.k === 'cud') {
     if (u.hp * 2 < u.maxHp) { blog(b, `${u.name}'s ${via} restores ${heal(u, u.maxHp / 4)} HP (and again at the end of its next turn).`); o.cudPend = { kind: 'hp', at: b.turnNo || 0 }; }
+    else if (!u.status) blog(b, `${u.name} used its ${via}, but there was nothing to heal or cure.`);   // eaten early (Stuff Cheeks, Teatime)
     else { const st = u.status; u.status = null; u.slp = 0; blog(b, `${u.name}'s ${via} cured its ${STATUS_NAME[st].toLowerCase()} status (and keeps it away until the end of its next turn).`); o.cudPend = { kind: 'status', st, at: b.turnNo || 0 }; }
   }
   if (r.k === 'glut') { blog(b, `${u.name}'s ${via} kicks in — its trainer picks heal or Speed.`); addChoice(b, { id: u.id, kind: 'glut' }); }

@@ -24,6 +24,7 @@ const RT = (() => {
     wall: 0.82,          // how close a Pokémon's middle can get to the middle of a wall (small enough to fit through a one-hex gap)
     sight: 0.45,         // how wide a wall is when checking for a clear view
     patience: 0.8,       // seconds a full attack timer waits for its planned target before hitting whoever it can reach instead
+    detour: 0.9,         // stuck in one spot this many seconds while walking? it looks for a way around whoever is in the way
     giveUp: 1.5,         // no closer to its target after this many seconds with a full timer? it looks for someone else…
     giveUpFor: 3,        // …and leaves that one alone for this long
     healAt: 0.5,         // Smart: heals at or below this share of its HP
@@ -82,6 +83,20 @@ const RT = (() => {
       for (let i = 0; i < 40 && f.get(k) > 0; i++) { const next = beside(k).filter(n => f.get(n) < f.get(k)).sort((p, q) => f.get(p) - f.get(q))[0]; if (!next) break; const p = at(next); if (to && !safe(p[0], p[1])) break; to = p; k = next; }
       a.way = { key, to: to || [c.x, c.y] }; return a.way.to;
     };
+    // Blocked by other Pokémon: the shortest way around them (and walls) to a free spot in reach of the target. null = every way is blocked.
+    const around = (a, c, range, view) => {
+      const others = us.filter(o => o !== a && on(o)), bad = new Set(badTiles(a));
+      const free = k => { const [x, y] = at(k); return others.every(o => Math.hypot(o.x - x, o.y - y) >= .85); };
+      for (const avoid of bad.size ? [bad, new Set()] : [bad]) {   // around hazards too, if there is such a way
+        const from = new Map([[a.hex, null]]), q = [a.hex];
+        for (let i = 0; i < q.length; i++) {
+          const [x, y] = at(q[i]);
+          if (i && Math.hypot(c.x - x, c.y - y) <= range + .3 && (!view || sees({ x, y }, c))) { const way = []; for (let k = q[i]; k !== a.hex; k = from.get(k)) way.unshift(at(k)); return way; }
+          for (const n of beside(q[i])) if (!from.has(n) && openSet.has(n) && !avoid.has(n) && free(n)) { from.set(n, q[i]); q.push(n); }
+        }
+      }
+      return null;
+    };
     // Speed only changes when the Pokémon or the field does, so it's remembered until then
     const pace = a => { const k = a.sv + '|' + gv; if (a.pace?.k !== k) a.pace = { k, order: G.tierOf(U(a), b).order, speed: G.currentSpeed(U(a), b) }; return a.pace; };
     const tier = a => pace(a).order;
@@ -119,8 +134,8 @@ const RT = (() => {
       for (const a of us) { const u = U(a);
         if (!u.pos && a.hex) {   // it left the field: fainted, switched out, went inside Dondozo, or used a life
           if (u.out && !u.fainted && !u.inside) kosNow.push([a.i, +a.x.toFixed(2), +a.y.toFixed(2), a.seen.hp]);   // a life: knocked out here, about to come back
-          a.hex = null; a.enter = true; a.armed = false; a.plan = a.pick = a.ready = null; }
-        else if (u.pos && u.pos !== a.hex) { [a.x, a.y] = at(u.pos); a.hex = u.pos; a.plan = null; if (a.enter) { a.enter = false; a.armed = false; a.pick = null; a.backed = 0; a.still = .6; } } }   // pushed, leaped, swapped or just sent in
+          a.hex = null; a.enter = true; a.armed = false; a.plan = a.pick = a.ready = a.way2 = a.prog = null; }
+        else if (u.pos && u.pos !== a.hex) { [a.x, a.y] = at(u.pos); a.hex = u.pos; a.plan = a.way2 = a.prog = null; if (a.enter) { a.enter = false; a.armed = false; a.pick = null; a.backed = 0; a.still = .6; } } }   // pushed, leaped, swapped or just sent in
       if (b.over) return false;
       if (b.choices?.length) { const o = G.choiceOptions(b, b.choices[0]); if (o.length) G.resolveChoice(b, 0, o[0].key); else b.choices.shift(); return true; }
       // Empty places are filled from the bench (after a faint, or when a revived Pokémon has room)
@@ -281,6 +296,7 @@ const RT = (() => {
           b.turn = null;
           const wd = walkDist(a, a.plan.c);   // getting any closer? (blocked by a crowd, or chasing someone who keeps backing off)
           if (!a.near || a.near.c !== a.plan.c || wd < a.near.d - .5) a.near = { c: a.plan.c, d: wd, t };
+          else if (a.way2) a.near.t = t;   // on its way around: give it a chance
           else if (t - a.near.t > T.giveUp) { a.skip = { c: a.plan.c, until: t + T.giveUpFor }; a.near = null; a.plan = a.pick = null; a.thinkAt = 0; continue; }
           if (t - a.armedAt > timerFor(order)) { const since = a.ready; await endTurn(a); if (!U(a).fainted) { U(a).meter = order; a.ready = since; } continue; }   // still chasing after a whole timer: that counts as a turn (burn hurts…), but it keeps its attack ready
         }
@@ -294,13 +310,23 @@ const RT = (() => {
             continue; }
         }
         const goal = a.pick || a.plan, c = goal.c, range = (goal.mv && reachOf(goal.mv)) || 1, g = gap(a, c);
-        const seen = !needsView(goal.mv) || sees(a, c); if (g <= range + T.reach * .5 && seen) continue;
+        const seen = !needsView(goal.mv) || sees(a, c); if (g <= range + T.reach * .5 && seen) { a.way2 = a.prog = null; continue; }
         if (t >= (a.checkAt || 0)) { const was = a.was; a.lean = was && Math.hypot(was[0] - a.x, was[1] - a.y) < .1 ? (Math.random() < .5 ? -1 : 1) : 0; a.was = [a.x, a.y]; a.checkAt = t + .6; }   // stuck behind someone? sidestep
-        const [hx, hy] = heading(a, c), hg = Math.hypot(hx - a.x, hy - a.y) || 1; let dx = (hx - a.x) / hg, dy = (hy - a.y) / hg;
+        // Walking but not getting anywhere? Go around whoever is in the way, or pick someone else if there is no way around
+        const pace1 = walkFor(order) * (u.v?.bound ? .25 : 1);
+        if (!a.prog || Math.hypot(a.x - a.prog.x, a.y - a.prog.y) > .5) a.prog = { x: a.x, y: a.y, t };
+        if (a.way2 && (a.way2.c !== c || !a.way2.to.length)) a.way2 = null;
+        if (t - a.prog.t > T.detour / Math.min(1, pace1)) {
+          const to = around(a, c, range, needsView(goal.mv)); a.prog = { x: a.x, y: a.y, t }; a.way2 = to ? { c, to } : null;
+          if (!to) { a.skip = { c, until: t + T.giveUpFor }; a.plan = a.pick = null; a.thinkAt = 0; }
+        }
+        if (a.way2) { const w = a.way2.to; while (w.length && Math.hypot(w[0][0] - a.x, w[0][1] - a.y) < .3) w.shift(); }
+        const wayOut = a.way2?.to[0]; if (wayOut) a.lean = 0;
+        const [hx, hy] = wayOut || heading(a, c), hg = Math.hypot(hx - a.x, hy - a.y) || 1; let dx = (hx - a.x) / hg, dy = (hy - a.y) / hg;
         if (a.lean) [dx, dy] = [dx * .4 - dy * a.lean, dy * .4 + dx * a.lean];
         // Someone in the way: lean to one side to go around them
-        for (const o of us) { if (o === a || o === c || !on(o)) continue; const ox = o.x - a.x, oy = o.y - a.y, og = Math.hypot(ox, oy) || 1e-6; if (og < T.body * 2 + .3 && (ox * dx + oy * dy) / og > .5) { const s = ox * dy - oy * dx > 0 ? 1 : -1, px = -dy, py = dx; dx += px * s * .9; dy += py * s * .9; } }
-        const l = Math.hypot(dx, dy) || 1, go = Math.min(walkFor(order) * (u.v?.bound ? .25 : 1) * T.tick, seen && g > range ? g - range : 9);
+        if (!wayOut) for (const o of us) { if (o === a || o === c || !on(o)) continue; const ox = o.x - a.x, oy = o.y - a.y, og = Math.hypot(ox, oy) || 1e-6; if (og < T.body * 2 + .3 && (ox * dx + oy * dy) / og > .5) { const s = ox * dy - oy * dx > 0 ? 1 : -1, px = -dy, py = dx; dx += px * s * .9; dy += py * s * .9; } }
+        const l = Math.hypot(dx, dy) || 1, go = Math.min(walkFor(order) * (u.v?.bound ? .25 : 1) * T.tick, wayOut ? hg : seen && g > range ? g - range : 9);
         a.x += dx / l * go; a.y += dy / l * go;
       }
       // Nobody overlaps, nobody leaves the map
