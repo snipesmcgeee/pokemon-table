@@ -353,6 +353,7 @@ details.card > summary { cursor: pointer; list-style: revert; }
 <script src="data/abilities.js"></script>
 <script src="data/movepool.js"></script>
 <script src="data/builds.js"></script>
+<script src="data/rtbuilds.js"></script>
 <script src="realtime.js"></script>
 
 <script type="module">
@@ -1632,17 +1633,21 @@ function exStandard(species, level) {
 // Smogon: a build from the Builds tab for its line (build = which one; the first by default). IVs 31 in the stats the set
 // cares about, 0 in the rest (as the sets intend). Each move slot takes the first option this species can learn (TMs count here);
 // a slot with none it can learn gets a Standard pick. No build for its line → Standard.
-function exSmogon(species, level, build = 0) {
-  const line = lineOfSpecies(species), bs = exBuildsFor(species), x = bs[build] || bs[0];
+function exSmogon(species, level, build = 0) {   // build 'rt' = its Real-time build (data/rtbuilds.js)
+  const line = lineOfSpecies(species), bs = exBuildsFor(species), rt = build === 'rt' && rtBuild(species), x = rt || bs[build] || bs[0];
   if (!x) return { ...exStandard(species, level), source: 'standard', note: 'No Smogon build for this line — Standard used' };
   const can = new Set(getMovepool(species).map(m => m.move)), moves = [];
   for (const slot of x.moves || []) { const m = slot.find(n => can.has(n) && getMove(n) && !moves.includes(n)); if (m) moves.push(m); }
   for (const n of exBestMoves(species, level)) { if (moves.length >= 4) break; if (!moves.includes(n)) moves.push(n); }
   const ivs = Object.fromEntries(STAT_KEYS.map(k => [k, !(x.ivStats || []).length || x.ivStats.includes(k) ? 31 : 0]));
-  return { ...exBase(species, level, line), source: 'smogon', build: x.build || 'Build', buildSource: x.source || '', ivs,
+  return { ...exBase(species, level, line), source: rt ? 'rt' : 'smogon', build: x.build || 'Build', buildSource: x.source || '', ivs,
     evs: Object.fromEntries(STAT_KEYS.map(k => [k, x.evs?.[k] || 0])), nature: x.nature || 'Hardy',
     ability: abilityBySlot(species, x.slot || '1') || x.ability, abilitySlot: x.slot || '1', moves: moves.slice(0, 4) };
 }
+// Real-time builds: sets made for the real-time battle style, one per species. A Pokémon on its default Smogon build uses its Real-time
+// build (if it has one) in real-time battles; picking a Smogon build by hand (m.keep) keeps that one. Hex battles aren't affected.
+const rtBuild = species => typeof RT_BUILDS !== 'undefined' && RT_BUILDS[species] || null;
+const forRealTime = m => m.source === 'smogon' && !m.buildIdx && !m.keep && rtBuild(m.species) ? { ...exSmogon(m.species, m.level, 'rt'), uid: m.uid, gender: m.gender } : m;
 // Random: a random line, in the form it has at this level; random IVs (0–31), nature and ability; EVs as a wild Pokémon
 // of that level; four random moves from everything it can learn (any method).
 function exRandom(level) {
@@ -2710,7 +2715,6 @@ const SELF_SWITCH = new Set(['U-turn', 'Volt Switch', 'Flip Turn', 'Parting Shot
 const HAZARD_MOVES = { Spikes: 'spikes', 'Stealth Rock': 'rocks', 'Toxic Spikes': 'tspikes', 'Sticky Web': 'web', 'Ceaseless Edge': 'spikes', 'Stone Axe': 'rocks' };
 const HAZARD_NAME = { spikes: 'Spikes', rocks: 'Stealth Rock', tspikes: 'Toxic Spikes', web: 'Sticky Web' };
 const HAZARD_MAX = { spikes: 3, rocks: 1, tspikes: 2, web: 1 };
-const hazardMax = (b, kind) => kind === 'rocks' && b.exactSpeed ? 3 : HAZARD_MAX[kind];   // real-time: Stealth Rock stacks (see startTiles)
 const HAZARD_ICON = { spikes: '▲', rocks: '◆', tspikes: '☠', web: '✱' };
 const SIDE_EFFECTS = { Reflect: ['reflect', 5], 'Light Screen': ['lightscreen', 5], 'Aurora Veil': ['auroraveil', 5], Tailwind: ['tailwind', 4], Safeguard: ['safeguard', 5], Mist: ['mist', 5], 'Lucky Chant': ['luckychant', 5] };
 const FIELD_EFFECTS = { 'Trick Room': 'trickroom', Gravity: 'gravity', 'Magic Room': 'magicroom', 'Wonder Room': 'wonderroom', 'Mud Sport': 'mudsport', 'Water Sport': 'watersport' };
@@ -2788,7 +2792,7 @@ const forcedDown = (b, u) => !!(timerOn(b, 'gravity') || u.v?.ingrain || u.v?.sm
 function addTile(b, hex, side, kind, by) {   // by: the Pokémon that set it (gets the catch if it knocks a wild Pokémon out)
   b.hazards = b.hazards || [];
   const t = b.hazards.find(h => h.hex === hex && h.side === side && h.kind === kind);
-  if (t) { if (t.layers < hazardMax(b, kind)) t.layers++; if (by) t.by = by; return t.layers; }
+  if (t) { if (t.layers < HAZARD_MAX[kind]) t.layers++; if (by) t.by = by; return t.layers; }
   b.hazards.push({ hex, side, kind, layers: 1, ...(by ? { by } : {}) }); return 1;
 }
 const foeTilesAt = (b, u, hex) => (b.hazards || []).filter(h => h.hex === hex && h.side !== u.side);
@@ -2799,7 +2803,7 @@ function triggerTiles(b, u, hexes) {
     const g = grounded(b, u);
     if (u.feudShield && t.side === 'p' && feudActive(b)) continue;   // Mission 12: the trainers' tiles can't touch the Rockruff yet
     u.koBy = t.by;   // a knockout here is credited to whoever set the tile
-    if (t.kind === 'rocks') { const e = effOf('Rock', u.types); hurt(b, u, u.maxHp * e / [8, 6, 4][t.layers - 1], `Stealth Rock ×${e}${t.layers > 1 ? `, ${t.layers} layers` : ''}`); }
+    if (t.kind === 'rocks') { const e = effOf('Rock', u.types); hurt(b, u, u.maxHp * e / 8, `Stealth Rock ×${e}`); }
     else if (!g) { delete u.koBy; continue; }
     else if (t.kind === 'spikes') hurt(b, u, u.maxHp / [8, 6, 4][t.layers - 1], `Spikes (${t.layers} layer${t.layers > 1 ? 's' : ''})`);
     else if (t.kind === 'web') blog(b, `${u.name} walked into a Sticky Web: ${applyStages(u, { spe: -1 }, b, null)}.`);
@@ -3993,11 +3997,10 @@ const ownRocks = (b, u) => (b.hazards || []).find(h => h.kind === 'rocks' && h.b
 function startTiles(env, u, kind) {
   const b = env.b;
   if (b.noMap) { blog(b, `${u.name} sets ${HAZARD_NAME[kind]}: place 3 tiles on the table map.`); return true; }
-  if (kind === 'rocks' && b.exactSpeed) {   // real-time (Jack, Dec 23 2026): one tile per Pokémon; using it again adds a layer to that tile, up to 3 (same steps as Spikes)
-    const mine = ownRocks(b, u); if (mine?.layers >= 3) { blog(b, 'But it failed — its Stealth Rock is fully stacked.'); return false; }
-    const hex = mine?.hex || aiTileHexes(b, env.mis, u, 60).find(h => !b.hazards?.some(x => x.hex === h && x.side === u.side && x.kind === 'rocks'));
+  if (kind === 'rocks' && b.exactSpeed) {   // real-time (Jack, Dec 23 2026): one tile per Pokémon; like the games it doesn't stack, so it fails while that tile is still there
+    const hex = !ownRocks(b, u) && aiTileHexes(b, env.mis, u, 60).find(h => !b.hazards?.some(x => x.hex === h && x.side === u.side && x.kind === 'rocks'));
     if (!hex) { blog(b, 'But it failed.'); return false; }
-    const n = addTile(b, hex, u.side, kind, u.id); blog(b, `${u.name} ${mine ? `stacked its Stealth Rock (${n} layers)` : 'placed Stealth Rock'}.`); return true;
+    addTile(b, hex, u.side, kind, u.id); blog(b, `${u.name} placed Stealth Rock.`); return true;
   }
   if (env.auto) { const hexes = aiTileHexes(b, env.mis, u, 3); hexes.forEach(h => addTile(b, h, u.side, kind, u.id)); blog(b, `${u.name} placed ${HAZARD_NAME[kind]} on ${hexes.length} hexes.`); return true; }
   b.turn.step = 'tiles'; b.turn.tiles = { kind, left: 3, by: u.id }; env.keepTurn = true;
@@ -4153,15 +4156,17 @@ const IMPLEMENTED_PARTS = new Set(MOVES_DATA.filter(m => m.fx && m.fx.auto !== '
 // PP is full at the start of every mission (units are rebuilt from the team each battle).
 const ppCap = name => { const d = getMove(name); return d?.pp ? Math.floor(d.pp * 1.6) : null; };
 const maxPPOf = (name, bonus = 0) => { const d = getMove(name); return d?.pp ? Math.min(ppCap(name), d.pp + (bonus || 0)) : null; };
+// Exhibitions with an HP multiplier: attacks get that many times the PP, so long battles don't run out of them (healing and status moves don't)
+const ppFor = (u, name) => { const x = maxPPOf(name, u.ppBonus?.[name]); return x != null && u.ppMult > 1 && getMove(name).category !== 'Status' ? Math.ceil(x * u.ppMult) : x; };
 function initPP(u) {
   u.pp = {}; u.ppMax = {};
-  for (const m of u.moves || []) { const x = maxPPOf(m, u.ppBonus?.[m]); if (x != null) { u.pp[m] = x; u.ppMax[m] = x; } }
+  for (const m of u.moves || []) { const x = ppFor(u, m); if (x != null) { u.pp[m] = x; u.ppMax[m] = x; } }
   return u;
 }
 function ppOf(u, name) {   // Infinity = no PP tracking for this move (Struggle, or no PP listed)
   if (name === 'Struggle') return Infinity;
   u.pp = u.pp || {}; u.ppMax = u.ppMax || {};
-  if (u.pp[name] == null) { const x = maxPPOf(name, u.ppBonus?.[name]); if (x == null) return Infinity; u.pp[name] = x; u.ppMax[name] = x; }
+  if (u.pp[name] == null) { const x = ppFor(u, name); if (x == null) return Infinity; u.pp[name] = x; u.ppMax[name] = x; }
   return u.pp[name];
 }
 const ppMaxOf = (u, name) => u.ppMax?.[name] ?? maxPPOf(name, u.ppBonus?.[name]);
@@ -5958,7 +5963,8 @@ const exOutCount = (ex, t) => { const n = (t.roster || []).length, o = +ex.setti
 function exRelevel(m, L) {
   L = Math.max(1, Math.min(100, L | 0));
   if (m.source === 'standard') return { ...exStandard(m.species, L), uid: m.uid, gender: m.gender };
-  if (m.source === 'smogon') return { ...exSmogon(m.species, L, m.buildIdx || 0), uid: m.uid, gender: m.gender, buildIdx: m.buildIdx || 0 };
+  if (m.source === 'smogon') return { ...exSmogon(m.species, L, m.buildIdx || 0), uid: m.uid, gender: m.gender, buildIdx: m.buildIdx || 0, ...(m.keep ? { keep: true } : {}) };
+  if (m.source === 'rt') return { ...exSmogon(m.species, L, 'rt'), uid: m.uid, gender: m.gender };
   return { ...m, level: L };
 }
 // Build the battle from the setup: every roster Pokémon becomes a unit; the first N of each team start out (the rest wait on the bench)
@@ -5967,6 +5973,7 @@ function exBuildBattle(ex) {
   const mult = Math.max(.1, +ex.settings?.hpMult || 1), lm = ex.settings?.livesMode || 'none', ln = Math.max(0, +ex.settings?.lives || 0);
   for (const t of teams) { const n = exOutCount(ex, t); t.roster.forEach((m, i) => { const u = exUnit(t.id, m); u.out = i < n;
     if (mult !== 1) { u.hpMult = mult; u.maxHp = Math.max(1, Math.round(u.maxHp * mult)); u.hp = u.maxHp; }
+    if (mult > 1) { u.ppMult = mult; initPP(u); }
     if (lm === 'pokemon' && ln) u.lives = ln;
     units[u.id] = u; }); }
   const map = ex.map || {};
@@ -6236,7 +6243,7 @@ function rtEstimate(b, att, def, mv) {
 // Everything realtime.js borrows from the hex game, so moves, abilities, statuses and weather have one set of rules
 const rtGame = { beginBattle, turnStart: rtTurnStart, endTurnWork, runMove, movesOf, getMove, shapeOf, isSelfMove, estDamage: rtEstimate, aiScore, alreadyHas, moveAuto, redirectFor, aiThinking, tierOf, currentSpeed, fieldUnits, onField, isEnemy, stepsFrom, grounded,
   selfKO: new Set(['Explosion', 'Self-Destruct', 'Misty Explosion', 'Final Gambit', 'Memento', 'Healing Wish', 'Lunar Dance']),
-  rocksFull: (b, u) => ownRocks(b, u)?.layers >= 3,   // its Stealth Rock can't be stacked any higher
+  rocksUp: (b, u) => !!ownRocks(b, u),   // its Stealth Rock tile is still there, so using it again would fail
   healSize: (b, u, mv) => mv.name === 'Strength Sap' ? u.maxHp / Math.max(1, u.hpMult || 1) * .4 * healFade(b, u) : moveHeal(b, u, u, mv.name === 'Rest' ? 1 : mv.fx?.heal ? mv.fx.heal / 100 : .5),   // about how much HP it would give back
   heals: mv => mv.category === 'Status' && isSelfMove(mv) && !!(mv.fx?.heal || WEATHER_HEAL[mv.name] || EX_RECOVER.has(mv.name) || mv.name === 'Rest'),
   hidden: u => !!(u.v?.charging && SEMI_INVULN[u.v.charging.move]),   // mid-Fly, Dig, Dive…
@@ -6246,7 +6253,7 @@ const rtGame = { beginBattle, turnStart: rtTurnStart, endTurnWork, runMove, move
 // Setup → what realtime.js needs: the same battle the hex game builds, with the starters on their spots and the rest on the bench.
 // Its time limit replaces the hex game's turn limit.
 function rtInput(ex) {
-  const st = ex.settings || {}, b = exBuildBattle({ ...ex, settings: { ...st, turnLimit: 0 } }), map = { ...ex.map, blocked: ex.map.blocked || [] }, units = Object.values(b.units), blocked = new Set(map.blocked);
+  const st = ex.settings || {}, b = exBuildBattle({ ...ex, teams: (ex.teams || []).map(t => ({ ...t, roster: (t.roster || []).map(forRealTime) })), settings: { ...st, turnLimit: 0 } }), map = { ...ex.map, blocked: ex.map.blocked || [] }, units = Object.values(b.units), blocked = new Set(map.blocked);
   b.teams.forEach(t => { t.ai = true; }); b.grid = { cells: map.cells, blocked: map.blocked };
   const quota = Object.fromEntries(b.teams.map(t => [t.id, units.filter(u => u.side === t.id && u.out).length]));   // how many start out per team
   const zones = st.starts === 'ffa' ? null : exZones(map, b.teams, t => quota[t.id]), loose = shuffle(map.cells.filter(k => !blocked.has(k))), taken = new Set(), nth = {}, starts = Object.fromEntries(b.teams.map(t => [t.id, shuffle((zones?.[t.id] || []).slice(0, quota[t.id]))])), all = map.cells.map(rtGame.at);
@@ -6367,7 +6374,7 @@ function screenExhibition(id) {
         </div>
         <div><div style="font-weight:650;margin-bottom:6px">Longer battles</div>
           <div class="two">
-            <label class="field"><span>HP multiplier (everyone)</span><input type="number" id="exHpM" min="0.5" max="20" step="0.5" value="${st.hpMult || 1}"><span class="muted" style="font-size:.8rem">Healing moves use normal HP, and each one a Pokémon uses heals 75% as much as its last.</span></label>
+            <label class="field"><span>HP multiplier (everyone)</span><input type="number" id="exHpM" min="0.5" max="20" step="0.5" value="${st.hpMult || 1}"><span class="muted" style="font-size:.8rem">Healing moves use normal HP, and each one a Pokémon uses heals 75% as much as its last. Attacks get this many times their PP.</span></label>
             <div><div class="muted" style="margin-bottom:6px">Lives</div>${seg([['none', 'None'], ['pokemon', 'Per Pokémon'], ['team', 'Per team']], st.livesMode || 'none', 'exlives')}
               ${(st.livesMode || 'none') !== 'none' ? `<label class="field" style="margin-top:6px"><span>${st.livesMode === 'team' ? 'Lives in each team\'s pool' : 'Extra lives for each Pokémon'}</span><input type="number" id="exLives" min="0" max="99" value="${st.lives || 1}"></label>` : ''}</div>
           </div>
@@ -6454,12 +6461,13 @@ function screenExhibition(id) {
   const canEdit = () => !(ex.leagueId && ex.rosterMode !== 'editable');
   // One Pokémon's details (opened by tapping its picture)
   const monModal = (tid, i) => openModal((card, close, redraw) => {
-    const t = (ex.teams || []).find(x => x.id === tid), m = t?.roster?.[i]; if (!m) return close();
-    const ok = canEdit(), bs = m.source === 'smogon' ? exBuildsFor(m.species) : [], save = async f => { await saveTeam(tid, f); setTimeout(redraw, 60); };
-    card.innerHTML = `<div class="row">${monImg(m.species, m.shiny, 'spr')}<div style="flex:1;min-width:0"><h2 style="margin:0">${esc(m.species)}${genderSym(m.gender)}</h2><div class="muted"><span class="sw" style="background:${esc(t.color)}"></span> ${esc(t.name)} · ${i + 1} of ${t.roster.length} · ${{ standard: 'Standard', smogon: 'Smogon', random: 'Random', copy: 'Copy' }[m.source] || ''}${m.copiedFrom ? ` from ${esc(m.copiedFrom)}` : ''}</div></div></div>
+    const t = (ex.teams || []).find(x => x.id === tid), m0 = t?.roster?.[i]; if (!m0) return close();
+    const m = ex.settings?.style === 'rt' ? forRealTime(m0) : m0, isRt = m.source === 'rt';   // what it will really use in this battle style
+    const ok = canEdit(), bs = ['smogon', 'rt'].includes(m.source) ? [...exBuildsFor(m.species).map((x, j) => [String(j), x.build || 'Build ' + (j + 1)]), ...(rtBuild(m.species) ? [['rt', 'Real-time build']] : [])] : [], save = async f => { await saveTeam(tid, f); setTimeout(redraw, 60); };
+    card.innerHTML = `<div class="row">${monImg(m.species, m.shiny, 'spr')}<div style="flex:1;min-width:0"><h2 style="margin:0">${esc(m.species)}${genderSym(m.gender)}</h2><div class="muted"><span class="sw" style="background:${esc(t.color)}"></span> ${esc(t.name)} · ${i + 1} of ${t.roster.length} · ${{ standard: 'Standard', smogon: 'Smogon', rt: 'Real-time build', random: 'Random', copy: 'Copy' }[m.source] || ''}${m.copiedFrom ? ` from ${esc(m.copiedFrom)}` : ''}</div></div></div>
       <div>${esc(m.nature || '')} · ${esc(lockedAbility(m.final) || m.ability || '')}<br><span class="muted">${(m.moves || []).map(esc).join(', ')}</span></div>
       ${ok ? `<div class="row"><label class="row" style="gap:6px"><span class="muted">Level</span><input type="number" min="1" max="100" value="${m.level}" id="mmLv" style="width:76px"></label>
-        ${bs.length > 1 ? `<select id="mmBuild" style="flex:1;min-width:140px">${bs.map((x, j) => `<option value="${j}" ${j === (m.buildIdx || 0) ? 'selected' : ''}>${esc(x.build || 'Build ' + (j + 1))}</option>`).join('')}</select>` : ''}</div>
+        ${bs.length > 1 ? `<select id="mmBuild" style="flex:1;min-width:140px">${bs.map(([k, n]) => `<option value="${k}" ${k === (isRt ? 'rt' : String(m.buildIdx || 0)) ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>` : ''}</div>
       <div class="row"><button class="btn small" id="mmL" ${i ? '' : 'disabled'}>◀ Earlier</button><button class="btn small" id="mmR" ${i < t.roster.length - 1 ? '' : 'disabled'}>Later ▶</button><span class="muted" style="font-size:.8rem;flex:1">The first ones start; the rest come off the bench in this order.</span></div>` : `<div class="muted">Level ${m.level}</div>`}
       <div class="row">${ok ? '<button class="btn small ghost" id="mmDel">Remove</button>' : ''}<div class="spacer"></div><button class="btn primary" id="mmX">Done</button></div>`;
     const q = s2 => card.querySelector(s2); q('#mmX').onclick = close; if (!ok) return;
@@ -6467,7 +6475,7 @@ function screenExhibition(id) {
     q('#mmL').onclick = swap(-1); q('#mmR').onclick = swap(1);
     q('#mmDel').onclick = () => { saveTeam(tid, x => { x.roster.splice(i, 1); }); close(); };
     q('#mmLv').onchange = e => save(x => { x.roster[i] = exRelevel(x.roster[i], +e.target.value || 1); });
-    if (q('#mmBuild')) q('#mmBuild').onchange = e => save(x => { const y = x.roster[i]; x.roster[i] = { ...exSmogon(y.species, y.level, +e.target.value), uid: y.uid, gender: y.gender, buildIdx: +e.target.value }; });
+    if (q('#mmBuild')) q('#mmBuild').onchange = e => { const k = e.target.value; save(x => { const y = x.roster[i]; x.roster[i] = { ...exSmogon(y.species, y.level, k === 'rt' ? 'rt' : +k), uid: y.uid, gender: y.gender, ...(k === 'rt' ? {} : { buildIdx: +k, keep: true }) }; }); };
   });
   // One team's name, color and level
   const teamModal = tid => openModal((card, close) => {
