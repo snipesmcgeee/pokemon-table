@@ -14,7 +14,7 @@ const RT = (() => {
   const T = {
     tick: 0.05,          // the battle is worked out in steps of this many seconds
     every: 5,            // save positions every 5 steps (= 4 times a second)
-    secPerOrder: 0.4,    // attack timer = Order × this (Order 14 → 5.6 s, Order 4 → 1.6 s)
+    secPerOrder: 0.4,    // attack timer = Order × this (Order 14 → 5.6 s, Order 4 → 1.6 s); Orders here can be in between, like 9.6
     walkSlow: 0.7,       // walking speed of the slowest Pokémon, units a second…
     walkRange: 3,        // …and the fastest walks this many times faster
     stop: 0.5,           // seconds a Pokémon stands still when it attacks
@@ -44,6 +44,7 @@ const RT = (() => {
   const roll = async (_, dice) => { const values = dice.map(d); return { values, total: values.reduce((a, x) => a + x, 0) }; };
   async function simulate(input, G, onProgress) {
     const started = performance.now(), b = input.b, mis = { cells: b.grid.cells, blocked: b.grid.blocked || [], hazards: [] }, ev = [], env = () => ({ b, mis, roll, auto: true, lines: [], keepTurn: false });
+    b.exactSpeed = true;   // every point of Speed counts here (hex battles use the Speed table's steps); see exactOrder in index.html
     let t = 0, gv = 0, gsig = '', errs = 0, kosNow = []; const limit = input.limit || T.limit, atHex = {}, at = k => atHex[k] ??= G.at(k); mis.teamStarts = input.teamStarts || {};
     const us = Object.values(b.units).map((u, i) => { const [x, y] = at(u.pos || Object.values(b.units).find(o => o.side === u.side && o.pos).pos), [img, img2] = G.art(u); return { i, sv: 0, sig: '', backed: 0, id: u.id, side: u.side, x, y, hex: u.pos || null, enter: !u.pos, armed: false, still: 0, thinkAt: 0, plan: null, pick: null, path: [], dealt: 0, est: {}, seen: { hp: u.hp, tag: '', name: u.name }, first: { name: u.name, lv: u.level, hp: u.maxHp, img, img2 } }; });
     const U = a => b.units[a.id], who = id => us.find(a => a.id === id), on = a => G.onField(b, U(a)), gap = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);

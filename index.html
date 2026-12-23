@@ -2756,9 +2756,20 @@ function guardedBy(b, t, kind) {
   return fieldUnits(b).find(g => g.side === t.side && g.v?.guard?.[kind] && (g.id === t.id || b.noMap || !g.pos || !t.pos || g.pos === 'table' || hexDistance(g.pos, t.pos) <= 3));
 }
 // Trick Room flips the speed table: the slowest get the fastest Order and the biggest move die.
+// Real-time battles only: the Speed table as a smooth line, so every point of Speed counts. The middle Speed of each band keeps
+// that band's Order, and Speeds in between get an Order in between (108 → 10, 125 → 9.63, 154.5 → 9). Hex battles keep the steps.
+const SPEED_LINE = SPEED_TIERS.map(([max, order], i) => [((i ? SPEED_TIERS[i - 1][0] + 1 : 1) + (max === Infinity ? 526 : max)) / 2, order]);
+function exactOrder(spe) {
+  const i = SPEED_LINE.findIndex(([s]) => spe <= s);
+  if (i === 0) return SPEED_LINE[0][1];
+  if (i < 0) return SPEED_LINE[SPEED_LINE.length - 1][1];
+  const [s0, o0] = SPEED_LINE[i - 1], [s1, o1] = SPEED_LINE[i];
+  return o0 + (o1 - o0) * (spe - s0) / (s1 - s0);
+}
 function tierOf(u, b) {
-  const i = SPEED_TIERS.findIndex(([max]) => currentSpeed(u, b) <= max);
-  const t = SPEED_TIERS[b && timerOn(b, 'trickroom') ? SPEED_TIERS.length - 1 - i : i];
+  const spe = currentSpeed(u, b), i = SPEED_TIERS.findIndex(([max]) => spe <= max), flip = b && timerOn(b, 'trickroom');
+  const t = SPEED_TIERS[flip ? SPEED_TIERS.length - 1 - i : i];
+  if (b?.exactSpeed) { const o = exactOrder(spe); return { order: flip ? 18 - o : o, die: t[2] }; }   // real-time (Orders run 14 to 4, so 18 − Order flips them)
   return { order: t[1], die: t[2] };
 }
 const forcedDown = (b, u) => !!(timerOn(b, 'gravity') || u.v?.ingrain || u.v?.smackDown);
@@ -2894,7 +2905,7 @@ function moveBlockedWhy(b, u, name, ignorePP) {
   if (v.taunt > 0 && mv.category === 'Status') return 'Taunted: no status moves';
   if (v.disable?.move === name) return 'Disabled';
   if (v.torment && v.lastMove === name) return 'Tormented: not twice in a row';
-  if (name === 'Blood Moon' && v.lastMove === name) return 'not twice in a row';
+  if (['Blood Moon', 'Gigaton Hammer'].includes(name) && v.lastMove === name) return 'not twice in a row';
   if (healBlocked(u) && HEAL_MOVES.has(name)) return 'Heal Block';
   if (v.throatChop > 0 && mv.tags?.includes('Sound')) return 'Throat Chop: no sound moves';
   if (timerOn(b, 'gravity') && GRAVITY_BANNED.has(name)) return 'Gravity';
