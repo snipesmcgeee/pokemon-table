@@ -23,6 +23,9 @@ const RT = (() => {
     reach: 0.15,         // a little slack on every range, so touching counts as range 1
     wall: 0.82,          // how close a Pokémon's middle can get to the middle of a wall (small enough to fit through a one-hex gap)
     sight: 0.45,         // how wide a wall is when checking for a clear view
+    patience: 0.8,       // seconds a full attack timer waits for its planned target before hitting whoever it can reach instead
+    giveUp: 1.5,         // no closer to its target after this many seconds with a full timer? it looks for someone else…
+    giveUpFor: 3,        // …and leaves that one alone for this long
     healAt: 0.5,         // Smart: heals at or below this share of its HP
     keepAway: 2.2,       // Smart: a ranged Pokémon backs off from foes closer than this while its timer refills…
     backOff: 1.5,        // …but only this many units per turn, and at 70% speed, so it can always be caught
@@ -116,7 +119,7 @@ const RT = (() => {
       for (const a of us) { const u = U(a);
         if (!u.pos && a.hex) {   // it left the field: fainted, switched out, went inside Dondozo, or used a life
           if (u.out && !u.fainted && !u.inside) kosNow.push([a.i, +a.x.toFixed(2), +a.y.toFixed(2), a.seen.hp]);   // a life: knocked out here, about to come back
-          a.hex = null; a.enter = true; a.armed = false; a.plan = a.pick = null; }
+          a.hex = null; a.enter = true; a.armed = false; a.plan = a.pick = a.ready = null; }
         else if (u.pos && u.pos !== a.hex) { [a.x, a.y] = at(u.pos); a.hex = u.pos; a.plan = null; if (a.enter) { a.enter = false; a.armed = false; a.pick = null; a.backed = 0; a.still = .6; } } }   // pushed, leaped, swapped or just sent in
       if (b.over) return false;
       if (b.choices?.length) { const o = G.choiceOptions(b, b.choices[0]); if (o.length) G.resolveChoice(b, 0, o[0].key); else b.choices.shift(); return true; }
@@ -167,6 +170,8 @@ const RT = (() => {
           if (G.hidden(U(c))) v *= .2; else if (U(c).v?.protect) v *= .4;      // up in the air, underground, or protecting itself
           if (a.avoid?.name === mv.name && t < a.avoid.until) v *= .05;
         } else if (hitsAllies(a, mv)) v *= .3;
+        if (a.ready != null && t - a.ready >= T.patience) v /= 1 + Math.max(0, walkDist(a, c) - range) / walk;   // timer full for a while: the closer the better
+        if (a.skip?.c === c && t < a.skip.until) v *= .1;   // couldn't get to this one: try someone else first
         if (!best || v > best.v) best = { v, c, mv, range };
       }
       if (best) return best;
@@ -203,6 +208,18 @@ const RT = (() => {
       }
       return best && { mv: best.mv, c, at: t };
     });
+    // It has waited long enough: the best attack that hits someone from right where it stands (null = nobody in reach)
+    const reachNow = G.aiThinking(a => {
+      const u = U(a); let best = null;
+      for (const c of nearFoes(a, 10)) for (const mv of G.movesOf(u, b)) {
+        if (mv.category === 'Status' || G.isSelfMove(mv) || gap(a, c) > reachOf(mv) + T.reach || (needsView(mv) && !sees(a, c))) continue;
+        const dmg = est(a, c, mv); if (!(dmg > 0) || lastStand(a, mv) < 1) continue;
+        let v = smart(a) ? worth(a, c, mv, a.x, a.y) : Math.min(dmg, U(c).hp) * (hitsAllies(a, mv) ? .3 : 1); if (v <= 0) continue;
+        if (G.hidden(U(c))) v *= .2; else if (U(c).v?.protect) v *= .4;
+        if (!best || v > best.v) best = { v, c, mv };
+      }
+      return best;
+    });
     const targetsFor = (a, mv, c) => {
       if (G.isSelfMove(mv)) return [];
       const sh = G.shapeOf(mv), near = us.filter(o => o !== a && on(o) && gap(a, o) <= reachOf(mv) + T.reach && (!needsView(mv) || sees(a, o))).sort((p, q) => gap(a, p) - gap(a, q));
@@ -217,7 +234,7 @@ const RT = (() => {
     const endTurn = async a => {
       let extra = false; await happen({}, () => { b.turn ??= { id: a.id, step: 'act' }; extra = G.endTurnWork(b); });
       if (extra && b.turn && !b.over) { const x = who(b.turn.id), mv = G.getMove(b.turn.forced); if (x && mv && on(x)) await useMove(x, mv, null); }   // Instruct
-      b.turn = null; a.armed = false; a.pick = null; a.backed = 0; if (!U(a).fainted) U(a).meter = 0;
+      b.turn = null; a.armed = false; a.pick = a.ready = null; a.backed = 0; if (!U(a).fainted) U(a).meter = 0;
     };
     const useMove = async (a, mv, c) => {
       const ids = targetsFor(a, mv, c), c0 = ids.length ? who(ids[0]) : null;
@@ -239,7 +256,7 @@ const RT = (() => {
       for (const a of us.filter(on).sort((p, q) => pace(q).speed - pace(p).speed || Math.random() - .5)) {
         if (b.over) break; if (!on(a)) continue;
         const u = U(a), order = tier(a);
-        if (a.armed && u.meter < order - .001 && u.meter === 0) { a.armed = false; a.pick = null; }   // flinched: its timer was emptied
+        if (a.armed && u.meter < order - .001 && u.meter === 0) { a.armed = false; a.pick = a.ready = null; }   // flinched: its timer was emptied
         if (!a.armed) u.meter = Math.min(order, u.meter + T.tick / T.secPerOrder);
         if (a.still > 0) { a.still -= T.tick; continue; }
         if (!a.armed && u.meter >= order - 1e-6) {   // the timer is full: its turn starts
@@ -247,7 +264,7 @@ const RT = (() => {
           const can = await happen({}, () => G.turnStart(b, u, roll));
           if (b.over) break;
           if (!on(a) || !can) { if (!u.fainted) await endTurn(a); b.turn = null; a.still = .2; continue; }
-          a.armed = true; a.armedAt = t; a.pick = null; a.plan = null; a.sleepAct = b.turn?.sleepAct; b.turn = null;
+          a.armed = true; a.armedAt = t; if (a.ready == null) { a.ready = t; a.near = null; } a.pick = null; a.plan = null; a.sleepAct = b.turn?.sleepAct; b.turn = null;
         }
         if (!a.plan || !on(a.plan.c) || t >= a.thinkAt) { a.plan = choose(a); a.thinkAt = t + T.think; }
         if (!a.plan) continue;
@@ -258,8 +275,14 @@ const RT = (() => {
           if (p && smart(a) && G.shapeOf(p.mv).kind === 'aoe' && p.mv.category !== 'Status' && t - a.armedAt < timerFor(order) && gap(a, p.c) <= reachOf(p.mv) + T.reach && worth(a, p.c, p.mv, a.x, a.y) <= 0) {   // it would hurt its own team more: rethink
             a.avoid = { name: p.mv.name, until: t + 1.5 }; a.pick = null; a.plan = null; a.thinkAt = 0; b.turn = null; continue; }
           if (p && (G.isSelfMove(p.mv) || gap(a, p.c) <= reachOf(p.mv) + T.reach && (!needsView(p.mv) || sees(a, p.c)))) { u.meter = 0; await useMove(a, p.mv, p.c); if (!b.over) await endTurn(a); b.turn = null; continue; }
+          if (t - a.ready >= T.patience && t >= (a.lookAt || 0)) {   // full for a while and still can't reach its target: hit whoever it can
+            const q = reachNow(a); if (q) { u.meter = 0; await useMove(a, q.mv, q.c); if (!b.over) await endTurn(a); b.turn = null; a.plan = null; continue; }
+            a.lookAt = t + .2; }
           b.turn = null;
-          if (t - a.armedAt > timerFor(order)) { await endTurn(a); if (!U(a).fainted) U(a).meter = order; continue; }   // still chasing after a whole timer: that counts as a turn (burn hurts…), but it keeps its attack ready
+          const wd = walkDist(a, a.plan.c);   // getting any closer? (blocked by a crowd, or chasing someone who keeps backing off)
+          if (!a.near || a.near.c !== a.plan.c || wd < a.near.d - .5) a.near = { c: a.plan.c, d: wd, t };
+          else if (t - a.near.t > T.giveUp) { a.skip = { c: a.plan.c, until: t + T.giveUpFor }; a.near = null; a.plan = a.pick = null; a.thinkAt = 0; continue; }
+          if (t - a.armedAt > timerFor(order)) { const since = a.ready; await endTurn(a); if (!U(a).fainted) { U(a).meter = order; a.ready = since; } continue; }   // still chasing after a whole timer: that counts as a turn (burn hurts…), but it keeps its attack ready
         }
         if (['slp', 'frz'].includes(u.status)) continue;
         // Smart ranged Pokémon give ground while their timer refills
